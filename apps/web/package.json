@@ -1,0 +1,32 @@
+{
+  "name": "@doc2u/web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@doc2u/api-client": "workspace:*",
+    "@doc2u/contracts": "workspace:*",
+    "@doc2u/sync-core": "workspace:*",
+    "@tanstack/react-query": "^5.108.9",
+    "dexie": "^4.4.7",
+    "livekit-client": "^2.26.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "typescript": "~5.9.3",
+    "vite": "^8.4.5",
+    "vite-plugin-pwa": "^2.0.0",
+    "vitest": "^5.1.2"
+  }
+}

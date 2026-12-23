@@ -1,0 +1,130 @@
+import {
+  ConsultationMessageSchema,
+  ConsultationSchema,
+  ErrorEnvelopeSchema,
+  JoinTokenResponseSchema,
+  type Consultation,
+  type ConsultationMessage,
+  type CreateConsultationMessageRequest,
+  type CreateConsultationRequest,
+  type ErrorEnvelope,
+  type JoinTokenResponse,
+} from '@doc2u/contracts';
+import { z } from 'zod';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly envelope: ErrorEnvelope;
+
+  constructor(status: number, envelope: ErrorEnvelope) {
+    super(envelope.message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.envelope = envelope;
+  }
+}
+
+export interface ApiClientConfig {
+  baseUrl: string;
+  getAuthHeaders?: () => Record<string, string>;
+  fetchImpl?: typeof fetch;
+}
+
+export class Doc2UApiClient {
+  private readonly baseUrl: string;
+  private readonly getAuthHeaders: () => Record<string, string>;
+  private readonly fetchImpl: typeof fetch;
+
+  constructor(config: ApiClientConfig) {
+    this.baseUrl = config.baseUrl.replace(/\/+$/, '');
+    this.getAuthHeaders = config.getAuthHeaders ?? (() => ({}));
+    this.fetchImpl = config.fetchImpl ?? fetch;
+  }
+
+  private async request<T>(
+    path: string,
+    options: {
+      method?: string;
+      body?: unknown;
+      idempotencyKey?: string;
+      ifMatch?: string;
+      schema: z.ZodType<T>;
+    },
+  ): Promise<T> {
+    const headers: Record<string, string> = {
+      Accept: 'application/json',
+      ...this.getAuthHeaders(),
+    };
+
+    if (options.body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (options.idempotencyKey) {
+      headers['Idempotency-Key'] = options.idempotencyKey;
+    }
+    if (options.ifMatch) {
+      headers['If-Match'] = options.ifMatch;
+    }
+
+    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      credentials: 'include',
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+
+    const json = await res.json().catch(() => null);
+
+    if (!res.ok) {
+      const parsedError = ErrorEnvelopeSchema.safeParse(json);
+      if (parsedError.success) {
+        throw new ApiError(res.status, parsedError.data);
+      }
+      throw new ApiError(res.status, {
+        code: 'INTERNAL_ERROR',
+        message: `HTTP ${res.status}`,
+        request_id: 'unknown',
+      });
+    }
+
+    return options.schema.parse(json);
+  }
+
+  createConsultation(
+    input: CreateConsultationRequest,
+    idempotencyKey?: string,
+  ): Promise<Consultation> {
+    return this.request('/consultations', {
+      method: 'POST',
+      body: input,
+      idempotencyKey,
+      schema: ConsultationSchema,
+    });
+  }
+
+  getJoinToken(consultationId: string): Promise<JoinTokenResponse> {
+    return this.request(`/consultations/${encodeURIComponent(consultationId)}/join-token`, {
+      method: 'POST',
+      schema: JoinTokenResponseSchema,
+    });
+  }
+
+  listMessages(consultationId: string): Promise<ConsultationMessage[]> {
+    return this.request(`/consultations/${encodeURIComponent(consultationId)}/messages`, {
+      method: 'GET',
+      schema: z.array(ConsultationMessageSchema),
+    });
+  }
+
+  sendMessage(
+    consultationId: string,
+    input: CreateConsultationMessageRequest,
+  ): Promise<ConsultationMessage> {
+    return this.request(`/consultations/${encodeURIComponent(consultationId)}/messages`, {
+      method: 'POST',
+      body: input,
+      idempotencyKey: input.client_message_id,
+      schema: ConsultationMessageSchema,
+    });
+  }
+}

@@ -1,0 +1,24 @@
+# Local development LiveKit SFU config (Alfred's track)
+# Works with both `livekit-server.exe --config infra/livekit.yaml` (no Docker)
+# and Docker Compose (`infra/docker-compose.yml`).
+#
+# When testing with a physical Android phone on the same Wi-Fi, pass:
+#   livekit-server.exe --config infra/livekit.yaml --node-ip <YOUR_PC_LAN_IP>
+
+port: 7880
+rtc:
+  port_range_start: 50000
+  port_range_end: 50100
+  tcp_port: 7881
+  use_external_ip: false
+
+keys:
+  devkey: secret
+
+webhook:
+  api_key: devkey
+  urls:
+    - http://localhost:3000/api/v1/webhooks/livekit
+
+logging:
+  level: info

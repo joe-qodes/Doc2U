@@ -1,0 +1,10 @@
+node_modules
+dist
+build
+.turbo
+.expo
+android
+ios
+coverage
+pnpm-lock.yaml
+*.pdf

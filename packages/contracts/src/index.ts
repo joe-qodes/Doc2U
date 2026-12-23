@@ -1,0 +1,184 @@
+import { z } from 'zod';
+
+// ============================================================================
+// Core Roles & Standardized Error Envelope (Section 5 of Technical Report)
+// ============================================================================
+
+export const RoleSchema = z.enum(['PATIENT', 'CLINICIAN', 'PHARMACIST', 'ADMIN']);
+export type Role = z.infer<typeof RoleSchema>;
+
+export const ErrorCodeSchema = z.enum([
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'VALIDATION_ERROR',
+  'SLOT_UNAVAILABLE',
+  'VERSION_CONFLICT',
+  'PRECONDITION_REQUIRED',
+  'INVALID_STATE',
+  'PAYLOAD_TOO_LARGE',
+  'RATE_LIMITED',
+  'SYNC_RESYNC_REQUIRED',
+  'INTERNAL_ERROR',
+]);
+export type ErrorCode = z.infer<typeof ErrorCodeSchema>;
+
+export const ErrorEnvelopeSchema = z.object({
+  code: ErrorCodeSchema,
+  message: z.string(),
+  request_id: z.string(),
+});
+export type ErrorEnvelope = z.infer<typeof ErrorEnvelopeSchema>;
+
+// ============================================================================
+// Teleconsultation & Adaptive Tier Contracts (Alfred's Track)
+// ============================================================================
+
+export const ConsultationTierSchema = z.enum([
+  'TIER_1_VIDEO_AUDIO',
+  'TIER_2_AUDIO_ONLY',
+  'TIER_3_ASYNC_MESSAGING',
+]);
+export type ConsultationTier = z.infer<typeof ConsultationTierSchema>;
+
+export const ConsultationStatusSchema = z.enum([
+  'WAITING',
+  'IN_PROGRESS',
+  'FALLBACK_MESSAGING',
+  'ENDED',
+]);
+export type ConsultationStatus = z.infer<typeof ConsultationStatusSchema>;
+
+export const CreateConsultationRequestSchema = z.object({
+  appointment_id: z.string().uuid(),
+});
+export type CreateConsultationRequest = z.infer<typeof CreateConsultationRequestSchema>;
+
+export const ConsultationSchema = z.object({
+  id: z.string().uuid(),
+  hospital_id: z.string().uuid(),
+  appointment_id: z.string().uuid(),
+  room_name: z.string().uuid(),
+  status: ConsultationStatusSchema,
+  current_tier: ConsultationTierSchema,
+  created_at: z.string().datetime(),
+});
+export type Consultation = z.infer<typeof ConsultationSchema>;
+
+export const JoinTokenResponseSchema = z.object({
+  token: z.string().min(1),
+  livekit_url: z.string().url(),
+  room_name: z.string().uuid(),
+  expires_at: z.string().datetime(),
+  initial_tier: ConsultationTierSchema,
+});
+export type JoinTokenResponse = z.infer<typeof JoinTokenResponseSchema>;
+
+export const CreateConsultationMessageRequestSchema = z.object({
+  client_message_id: z.string().uuid(),
+  body: z.string().min(1).max(2000),
+});
+export type CreateConsultationMessageRequest = z.infer<
+  typeof CreateConsultationMessageRequestSchema
+>;
+
+export const ConsultationMessageSchema = z.object({
+  id: z.string().uuid(),
+  consultation_id: z.string().uuid(),
+  sender_id: z.string().uuid(),
+  client_message_id: z.string().uuid(),
+  body: z.string(),
+  created_at: z.string().datetime(),
+});
+export type ConsultationMessage = z.infer<typeof ConsultationMessageSchema>;
+
+// ============================================================================
+// WebSocket Events (/ws) — NEVER carry clinical text (Report Section 5)
+// ============================================================================
+
+export const ClientWsEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('consultation.subscribe'),
+    consultation_id: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal('consultation.ready'),
+    consultation_id: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal('consultation.tier'),
+    consultation_id: z.string().uuid(),
+    tier: ConsultationTierSchema,
+  }),
+]);
+export type ClientWsEvent = z.infer<typeof ClientWsEventSchema>;
+
+export const ServerWsEventSchema = z.discriminatedUnion('type', [
+  z.object({
+    type: z.literal('consultation.state'),
+    consultation_id: z.string().uuid(),
+    status: ConsultationStatusSchema,
+    ready_participant_count: z.number().int().nonnegative(),
+  }),
+  z.object({
+    type: z.literal('consultation.tier'),
+    consultation_id: z.string().uuid(),
+    tier: ConsultationTierSchema,
+  }),
+  z.object({
+    type: z.literal('message.delivered'),
+    consultation_id: z.string().uuid(),
+    message_id: z.string().uuid(),
+    client_message_id: z.string().uuid(),
+  }),
+  z.object({
+    type: z.literal('appointment.updated'),
+    appointment_id: z.string().uuid(),
+    status: z.string(),
+  }),
+  z.object({
+    type: z.literal('error'),
+    code: ErrorCodeSchema,
+    message: z.string(),
+  }),
+]);
+export type ServerWsEvent = z.infer<typeof ServerWsEventSchema>;
+
+// ============================================================================
+// Offline Sync & Clinical Note Primitives (Shared with Jonathan & Godfred)
+// ============================================================================
+
+export const SyncOperationTypeSchema = z.enum([
+  'NOTE_DRAFT_UPSERT',
+  'CONSULTATION_MESSAGE_CREATE',
+  'APPOINTMENT_BOOK_REQUEST',
+]);
+export type SyncOperationType = z.infer<typeof SyncOperationTypeSchema>;
+
+export const SyncOperationRequestSchema = z.object({
+  operation_id: z.string().uuid(),
+  resource_type: SyncOperationTypeSchema,
+  resource_id: z.string().uuid(),
+  base_version: z.number().int().nonnegative(),
+  payload: z.record(z.string(), z.unknown()),
+});
+export type SyncOperationRequest = z.infer<typeof SyncOperationRequestSchema>;
+
+export const SyncBatchRequestSchema = z.object({
+  operations: z.array(SyncOperationRequestSchema).min(1).max(50),
+});
+export type SyncBatchRequest = z.infer<typeof SyncBatchRequestSchema>;
+
+// ============================================================================
+// Adaptive Tier Thresholds (Build Plan Page 12 — starting values for QA-06)
+// ============================================================================
+
+export const DEFAULT_TIER_POLICY = {
+  sampleIntervalMs: 2_000,
+  degradeConsecutiveBadSamples: 3,
+  maxPacketLossPercent: 4,
+  maxRttMs: 250,
+  minAvailableBitrateKbps: 200,
+  upgradeStableDurationMs: 20_000,
+  noMediaFallbackTimeoutMs: 15_000,
+} as const;

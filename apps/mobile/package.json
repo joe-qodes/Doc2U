@@ -1,0 +1,34 @@
+{
+  "name": "@doc2u/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.ts",
+  "scripts": {
+    "start": "expo start --dev-client",
+    "android": "expo run:android",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@config-plugins/react-native-webrtc": "^15.0.2",
+    "@doc2u/api-client": "workspace:*",
+    "@doc2u/contracts": "workspace:*",
+    "@doc2u/sync-core": "workspace:*",
+    "@livekit/react-native": "^3.2.0",
+    "@livekit/react-native-expo-plugin": "^1.2.0",
+    "@livekit/react-native-webrtc": "^150.2.0",
+    "expo": "^58.1.5",
+    "expo-dev-client": "^58.0.23",
+    "expo-secure-store": "^58.0.4",
+    "expo-sqlite": "^58.0.20",
+    "expo-status-bar": "^58.0.6",
+    "livekit-client": "^2.26.3",
+    "react": "19.3.1",
+    "react-native": "0.89.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.3.4",
+    "typescript": "~5.9.3",
+    "vitest": "^5.1.2"
+  }
+}
