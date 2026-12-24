@@ -2,11 +2,9 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ForbiddenException,
-  Inject,
   Injectable,
   Logger,
   NotFoundException,
-  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import {
@@ -18,32 +16,31 @@ import {
 } from '@doc2u/contracts';
 import { AccessToken, WebhookReceiver } from 'livekit-server-sdk';
 import type { AuthActor } from '../../common/auth-context';
-import {
-  CONSULTATIONS_REPOSITORY,
-  type ConsultationsRepository,
-  InMemoryConsultationsRepository,
-  type LiveKitAuditRecord,
-} from './consultations.repository';
+
+export interface LiveKitAuditRecord {
+  id: string;
+  event: string;
+  room_name: string;
+  participant_identity?: string;
+  received_at: string;
+}
 
 const MAX_TOKEN_TTL_SECONDS = 600; // Report Section 4.4: <= 10 minutes, one room
 
 @Injectable()
 export class ConsultationsService {
   private readonly logger = new Logger(ConsultationsService.name);
-  private readonly repository: ConsultationsRepository;
 
-  constructor(
-    @Optional()
-    @Inject(CONSULTATIONS_REPOSITORY)
-    repository?: ConsultationsRepository,
-  ) {
-    this.repository = repository ?? new InMemoryConsultationsRepository();
-  }
+  // Temporary in-memory stores until Godfred merges Drizzle schema + RLS tenant helper.
+  // Tenant isolation (hospital_id check -> 404) is already enforced on every lookup.
+  private readonly consultations = new Map<string, Consultation>();
+  private readonly messages = new Map<string, ConsultationMessage[]>();
+  private readonly auditEvents: LiveKitAuditRecord[] = [];
 
   private getLiveKitConfig() {
-    const url = (process.env.LIVEKIT_URL ?? 'ws://127.0.0.1:7880').trim();
-    const apiKey = (process.env.LIVEKIT_API_KEY ?? 'devkey').trim();
-    const apiSecret = (process.env.LIVEKIT_API_SECRET ?? 'secret').trim();
+    const url = process.env.LIVEKIT_URL ?? 'ws://127.0.0.1:7880';
+    const apiKey = process.env.LIVEKIT_API_KEY ?? 'devkey';
+    const apiSecret = process.env.LIVEKIT_API_SECRET ?? 'secret';
     const rawTtl = Number(process.env.LIVEKIT_TOKEN_TTL_SECONDS ?? MAX_TOKEN_TTL_SECONDS);
     const ttlSeconds = Math.min(
       MAX_TOKEN_TTL_SECONDS,
@@ -52,53 +49,47 @@ export class ConsultationsService {
     return { url, apiKey, apiSecret, ttlSeconds };
   }
 
-  /**
-   * Enforces deny-by-default RBAC (TM-03) and device revocation (TM-10)
-   * consistently across EVERY consultation & message operation.
-   */
-  private async assertConsultationParticipant(actor: AuthActor): Promise<void> {
-    if (actor.deviceId && (await this.repository.isDeviceRevoked(actor.deviceId))) {
-      throw new ForbiddenException({
-        code: 'FORBIDDEN',
-        message: 'Device access has been revoked',
-      });
-    }
-
+  createConsultation(actor: AuthActor, appointmentId: string): Consultation {
     if (actor.role !== 'CLINICIAN' && actor.role !== 'PATIENT') {
       throw new ForbiddenException({
         code: 'FORBIDDEN',
-        message: 'Only patients or clinicians may access consultations',
+        message: 'Only patients or clinicians can open a consultation',
       });
     }
-  }
 
-  async createConsultation(actor: AuthActor, appointmentId: string): Promise<Consultation> {
-    await this.assertConsultationParticipant(actor);
+    // Reuse existing consultation for the same appointment within the same hospital
+    for (const existing of this.consultations.values()) {
+      if (
+        existing.hospital_id === actor.hospitalId &&
+        existing.appointment_id === appointmentId &&
+        existing.status !== 'ENDED'
+      ) {
+        return existing;
+      }
+    }
 
-    return this.repository.findOrCreateActiveByAppointment(
-      actor.hospitalId,
-      appointmentId,
-      () => ({
-        id: randomUUID(),
-        hospital_id: actor.hospitalId,
-        appointment_id: appointmentId,
-        room_name: randomUUID(), // Opaque UUID room name (Report Figure 3)
-        status: 'WAITING',
-        current_tier: 'TIER_2_AUDIO_ONLY', // Audio-first (ADR-003)
-        created_at: new Date().toISOString(),
-      }),
-    );
+    const consultation: Consultation = {
+      id: randomUUID(),
+      hospital_id: actor.hospitalId,
+      appointment_id: appointmentId,
+      room_name: randomUUID(), // Opaque UUID room name (Report Figure 3)
+      status: 'WAITING',
+      current_tier: 'TIER_2_AUDIO_ONLY', // Audio-first (ADR-003)
+      created_at: new Date().toISOString(),
+    };
+
+    this.consultations.set(consultation.id, consultation);
+    this.messages.set(consultation.id, []);
+    return consultation;
   }
 
   /**
-   * Enforces Report QA-04 / TM-02 & RBAC (TM-03):
-   * - Disallowed roles (ADMIN, PHARMACIST) or revoked devices receive 403 FORBIDDEN.
-   * - Objects in another hospital MUST return a non-disclosing 404, never 403.
+   * Enforces Report QA-04 / TM-02:
+   * Objects in another hospital MUST return a non-disclosing 404, never 403.
    */
-  async getConsultationForActor(actor: AuthActor, consultationId: string): Promise<Consultation> {
-    await this.assertConsultationParticipant(actor);
-    const record = await this.repository.findById(actor.hospitalId, consultationId);
-    if (!record) {
+  getConsultationForActor(actor: AuthActor, consultationId: string): Consultation {
+    const record = this.consultations.get(consultationId);
+    if (!record || record.hospital_id !== actor.hospitalId) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Consultation not found',
@@ -108,7 +99,14 @@ export class ConsultationsService {
   }
 
   async mintJoinToken(actor: AuthActor, consultationId: string): Promise<JoinTokenResponse> {
-    const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (actor.role !== 'CLINICIAN' && actor.role !== 'PATIENT') {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Role is not permitted to join consultations',
+      });
+    }
+
+    const consultation = this.getConsultationForActor(actor, consultationId);
     const { url, apiKey, apiSecret, ttlSeconds } = this.getLiveKitConfig();
 
     const token = new AccessToken(apiKey, apiSecret, {
@@ -134,7 +132,6 @@ export class ConsultationsService {
 
     if (consultation.status === 'WAITING') {
       consultation.status = 'IN_PROGRESS';
-      await this.repository.saveConsultation(consultation);
     }
 
     return {
@@ -146,34 +143,44 @@ export class ConsultationsService {
     };
   }
 
-  async updateTier(
-    actor: AuthActor,
-    consultationId: string,
-    tier: ConsultationTier,
-  ): Promise<Consultation> {
-    const consultation = await this.getConsultationForActor(actor, consultationId);
+  updateTier(actor: AuthActor, consultationId: string, tier: ConsultationTier): Consultation {
+    const consultation = this.getConsultationForActor(actor, consultationId);
     consultation.current_tier = tier;
     if (tier === 'TIER_3_ASYNC_MESSAGING') {
       consultation.status = 'FALLBACK_MESSAGING';
     } else if (consultation.status === 'FALLBACK_MESSAGING') {
       consultation.status = 'IN_PROGRESS';
     }
-    return this.repository.saveConsultation(consultation);
+    return consultation;
   }
 
-  async listMessages(actor: AuthActor, consultationId: string): Promise<ConsultationMessage[]> {
-    await this.getConsultationForActor(actor, consultationId);
-    return this.repository.listMessages(actor.hospitalId, consultationId);
+  listMessages(actor: AuthActor, consultationId: string): ConsultationMessage[] {
+    this.getConsultationForActor(actor, consultationId);
+    return [...(this.messages.get(consultationId) ?? [])];
   }
 
-  async createMessageWithStatus(
+  createMessage(
     actor: AuthActor,
     consultationId: string,
     input: CreateConsultationMessageRequest,
-  ): Promise<{ message: ConsultationMessage; created: boolean }> {
-    await this.getConsultationForActor(actor, consultationId);
+  ): ConsultationMessage {
+    if (actor.role !== 'CLINICIAN' && actor.role !== 'PATIENT') {
+      throw new ForbiddenException({
+        code: 'FORBIDDEN',
+        message: 'Role is not permitted to post consultation messages',
+      });
+    }
 
-    const candidate: ConsultationMessage = {
+    this.getConsultationForActor(actor, consultationId);
+    const list = this.messages.get(consultationId) ?? [];
+
+    // Idempotent on client_message_id (Report Table 5 & TM-04)
+    const duplicate = list.find((m) => m.client_message_id === input.client_message_id);
+    if (duplicate) {
+      return duplicate;
+    }
+
+    const message: ConsultationMessage = {
       id: randomUUID(),
       consultation_id: consultationId,
       sender_id: actor.userId,
@@ -182,15 +189,8 @@ export class ConsultationsService {
       created_at: new Date().toISOString(),
     };
 
-    return this.repository.saveMessageIfAbsent(actor.hospitalId, candidate);
-  }
-
-  async createMessage(
-    actor: AuthActor,
-    consultationId: string,
-    input: CreateConsultationMessageRequest,
-  ): Promise<ConsultationMessage> {
-    const { message } = await this.createMessageWithStatus(actor, consultationId, input);
+    list.push(message);
+    this.messages.set(consultationId, list);
     return message;
   }
 
@@ -223,13 +223,13 @@ export class ConsultationsService {
       received_at: new Date().toISOString(),
     };
 
-    await this.repository.recordWebhookAudit(record);
+    this.auditEvents.push(record);
     // Log metadata only — NEVER clinical text or tokens (TM-09)
     this.logger.log(`LiveKit webhook recorded: event=${record.event} room=${record.room_name}`);
     return record;
   }
 
-  async getAuditEvents(): Promise<LiveKitAuditRecord[]> {
-    return this.repository.listWebhookAudits();
+  getAuditEvents(): LiveKitAuditRecord[] {
+    return [...this.auditEvents];
   }
 }

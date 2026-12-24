@@ -1,33 +1,13 @@
 import 'reflect-metadata';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/http-exception.filter';
 
-for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
-  if (existsSync(candidate) && typeof process.loadEnvFile === 'function') {
-    process.loadEnvFile(candidate);
-    break;
-  }
-}
-
 async function bootstrap() {
-  // rawBody: true is required for LiveKit webhook signature verification (Build Plan p. 12).
-  // LiveKit sends webhooks with Content-Type: application/webhook+json, so we register
-  // the JSON body parser for both standard JSON and LiveKit's webhook media type.
-  const app = await NestFactory.create<NestExpressApplication>(AppModule, {
-    bodyParser: false,
-    rawBody: true,
-  });
-  app.useBodyParser('json', {
-    limit: '256kb',
-    type: ['application/json', 'application/webhook+json'],
-  });
-  app.useBodyParser('urlencoded', { limit: '256kb', extended: true });
+  // rawBody: true is required for LiveKit webhook HMAC/JWT verification (Build Plan p. 12)
+  const app = await NestFactory.create(AppModule, { rawBody: true });
 
   app.setGlobalPrefix('api/v1');
   app.useWebSocketAdapter(new WsAdapter(app));

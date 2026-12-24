@@ -1,5 +1,4 @@
-import type { IncomingMessage } from 'node:http';
-import { ForbiddenException, Inject, Logger, NotFoundException } from '@nestjs/common';
+import { Logger } from '@nestjs/common';
 import {
   type OnGatewayConnection,
   type OnGatewayDisconnect,
@@ -7,11 +6,6 @@ import {
 } from '@nestjs/websockets';
 import { ClientWsEventSchema, type ServerWsEvent } from '@doc2u/contracts';
 import type { WebSocket } from 'ws';
-import type { AuthActor } from '../../common/auth-context';
-import { resolveDevActorFromUpgradeRequest } from '../../common/dev-auth.guard';
-import { ConsultationsService } from './consultations.service';
-
-const MAX_WS_PAYLOAD_BYTES = 4096;
 
 /**
  * Plain WebSocket gateway on /ws (Build Plan p. 5: uses @nestjs/platform-ws, NOT Socket.IO).
@@ -20,54 +14,12 @@ const MAX_WS_PAYLOAD_BYTES = 4096;
 @WebSocketGateway({ path: '/ws' })
 export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(WaitingRoomGateway.name);
-  private readonly socketActors = new WeakMap<WebSocket, AuthActor>();
   private readonly rooms = new Map<string, Set<WebSocket>>();
   private readonly readyClients = new Map<string, Set<WebSocket>>();
 
-  constructor(
-    @Inject(ConsultationsService)
-    private readonly consultationsService: ConsultationsService,
-  ) {}
-
-  handleConnection(client: WebSocket, request?: IncomingMessage): void {
-    let actor: AuthActor;
-    try {
-      actor = resolveDevActorFromUpgradeRequest(request);
-    } catch {
-      this.send(client, {
-        type: 'error',
-        code: 'UNAUTHORIZED',
-        message: 'Authentication required',
-      });
-      client.close(1008, 'Unauthorized');
-      return;
-    }
-
-    this.socketActors.set(client, actor);
-
+  handleConnection(client: WebSocket): void {
     client.on('message', (raw) => {
-      const byteLen = Buffer.isBuffer(raw)
-        ? raw.byteLength
-        : Array.isArray(raw)
-          ? raw.reduce((sum, b) => sum + b.byteLength, 0)
-          : raw.byteLength;
-
-      if (byteLen > MAX_WS_PAYLOAD_BYTES) {
-        this.send(client, {
-          type: 'error',
-          code: 'PAYLOAD_TOO_LARGE',
-          message: 'WebSocket frame exceeds 4 KB limit',
-        });
-        return;
-      }
-
-      const text = Buffer.isBuffer(raw)
-        ? raw.toString('utf8')
-        : Array.isArray(raw)
-          ? Buffer.concat(raw).toString('utf8')
-          : Buffer.from(raw).toString('utf8');
-
-      void this.handleRawMessage(client, text);
+      this.handleRawMessage(client, raw.toString('utf8'));
     });
   }
 
@@ -76,27 +28,17 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
       const wasMember = subscribers.delete(client);
       const ready = this.readyClients.get(consultationId);
       const wasReady = ready ? ready.delete(client) : false;
-
+      if (wasMember || wasReady) {
+        this.broadcastState(consultationId);
+      }
       if (subscribers.size === 0) {
         this.rooms.delete(consultationId);
         this.readyClients.delete(consultationId);
-      } else if (wasMember || wasReady) {
-        this.broadcastState(consultationId);
       }
     }
   }
 
-  private async handleRawMessage(client: WebSocket, rawText: string): Promise<void> {
-    const actor = this.socketActors.get(client);
-    if (!actor) {
-      this.send(client, {
-        type: 'error',
-        code: 'UNAUTHORIZED',
-        message: 'Authentication required',
-      });
-      return;
-    }
-
+  private handleRawMessage(client: WebSocket, rawText: string): void {
     let parsedJson: unknown;
     try {
       parsedJson = JSON.parse(rawText);
@@ -120,35 +62,6 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
     }
 
     const event = parsed.data;
-
-    // Enforce RBAC, device revocation (TM-10), and non-disclosing hospital tenancy (QA-04)
-    try {
-      await this.consultationsService.getConsultationForActor(actor, event.consultation_id);
-    } catch (err) {
-      if (err instanceof ForbiddenException) {
-        this.send(client, {
-          type: 'error',
-          code: 'FORBIDDEN',
-          message: 'Not permitted to access consultation room',
-        });
-        return;
-      }
-      if (err instanceof NotFoundException) {
-        this.send(client, {
-          type: 'error',
-          code: 'NOT_FOUND',
-          message: 'Consultation not found',
-        });
-        return;
-      }
-      this.send(client, {
-        type: 'error',
-        code: 'INTERNAL_ERROR',
-        message: 'Failed to verify consultation access',
-      });
-      return;
-    }
-
     switch (event.type) {
       case 'consultation.subscribe': {
         this.addToRoom(event.consultation_id, client);
@@ -164,16 +77,6 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
         break;
       }
       case 'consultation.tier': {
-        const subscribers = this.rooms.get(event.consultation_id);
-        if (!subscribers || !subscribers.has(client)) {
-          this.send(client, {
-            type: 'error',
-            code: 'FORBIDDEN',
-            message: 'Must subscribe to consultation before updating tier',
-          });
-          return;
-        }
-        await this.consultationsService.updateTier(actor, event.consultation_id, event.tier);
         this.broadcast(event.consultation_id, {
           type: 'consultation.tier',
           consultation_id: event.consultation_id,
@@ -190,34 +93,8 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
     this.rooms.set(consultationId, subscribers);
   }
 
-  notifyMessageDelivered(
-    consultationId: string,
-    messageId: string,
-    clientMessageId: string,
-  ): void {
-    this.broadcast(consultationId, {
-      type: 'message.delivered',
-      consultation_id: consultationId,
-      message_id: messageId,
-      client_message_id: clientMessageId,
-    });
-  }
-
-  private countDistinctReadyUsers(consultationId: string): number {
-    const readySockets = this.readyClients.get(consultationId);
-    if (!readySockets) return 0;
-    const distinctUsers = new Set<string>();
-    for (const sock of readySockets) {
-      const actor = this.socketActors.get(sock);
-      if (actor) {
-        distinctUsers.add(actor.userId);
-      }
-    }
-    return distinctUsers.size;
-  }
-
   private broadcastState(consultationId: string): void {
-    const readyCount = this.countDistinctReadyUsers(consultationId);
+    const readyCount = this.readyClients.get(consultationId)?.size ?? 0;
     const status = readyCount >= 2 ? 'IN_PROGRESS' : 'WAITING';
     this.broadcast(consultationId, {
       type: 'consultation.state',

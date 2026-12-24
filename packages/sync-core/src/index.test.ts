@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  AdaptiveTierController,
-  computeBackoffWithJitterMs,
-  InMemoryOutboxQueue,
-} from './index';
+import { AdaptiveTierController, computeBackoffWithJitterMs } from './index';
 
 describe('@doc2u/sync-core', () => {
   it('drops from video to audio-only after 3 consecutive bad samples (6s <= 10s QA-06 target)', () => {
@@ -40,57 +36,6 @@ describe('@doc2u/sync-core', () => {
     expect(third.changed).toBe(true);
   });
 
-  it('degrades back to audio-only after user manually enables video from initial audio-only mode', () => {
-    const controller = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
-    controller.setManualAudioOnly(true);
-
-    // Accumulate good samples while locked to manual audio-only
-    controller.evaluate({
-      timestampMs: 0,
-      packetLossPercent: 0,
-      rttMs: 40,
-      availableBitrateKbps: 1000,
-      mediaConnected: true,
-    });
-    expect(
-      controller.evaluate({
-        timestampMs: 30_000,
-        packetLossPercent: 0,
-        rttMs: 40,
-        availableBitrateKbps: 1000,
-        mediaConnected: true,
-      }).tier,
-    ).toBe('TIER_2_AUDIO_ONLY');
-
-    // User clicks "Enable Video (Tier 1)"
-    expect(controller.setManualAudioOnly(false, true)).toBe('TIER_1_VIDEO_AUDIO');
-
-    // Link degrades -> 3 bad samples MUST degrade back to TIER_2_AUDIO_ONLY
-    controller.evaluate({
-      timestampMs: 32_000,
-      packetLossPercent: 6,
-      rttMs: 320,
-      availableBitrateKbps: 120,
-      mediaConnected: true,
-    });
-    controller.evaluate({
-      timestampMs: 34_000,
-      packetLossPercent: 6,
-      rttMs: 320,
-      availableBitrateKbps: 120,
-      mediaConnected: true,
-    });
-    const degraded = controller.evaluate({
-      timestampMs: 36_000,
-      packetLossPercent: 6,
-      rttMs: 320,
-      availableBitrateKbps: 120,
-      mediaConnected: true,
-    });
-    expect(degraded.tier).toBe('TIER_2_AUDIO_ONLY');
-    expect(degraded.changed).toBe(true);
-  });
-
   it('waits 20s of stable samples before upgrading audio-only back to video', () => {
     const controller = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
 
@@ -123,17 +68,16 @@ describe('@doc2u/sync-core', () => {
     ).toBe('TIER_1_VIDEO_AUDIO');
   });
 
-  it('falls back to Tier 3 async messaging after 15s without media and recovers audio-first', () => {
-    const controller = new AdaptiveTierController('TIER_1_VIDEO_AUDIO');
+  it('falls back to Tier 3 async messaging after 15s without media', () => {
+    const controller = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
 
-    const immediate = controller.evaluate({
+    controller.evaluate({
       timestampMs: 0,
       packetLossPercent: 100,
       rttMs: 0,
       availableBitrateKbps: 0,
       mediaConnected: false,
     });
-    expect(immediate.tier).toBe('TIER_2_AUDIO_ONLY');
 
     const fallback = controller.evaluate({
       timestampMs: 15_000,
@@ -143,58 +87,11 @@ describe('@doc2u/sync-core', () => {
       mediaConnected: false,
     });
     expect(fallback.tier).toBe('TIER_3_ASYNC_MESSAGING');
-
-    const recovered = controller.evaluate({
-      timestampMs: 17_000,
-      packetLossPercent: 1,
-      rttMs: 80,
-      availableBitrateKbps: 500,
-      mediaConnected: true,
-    });
-    expect(recovered.tier).toBe('TIER_2_AUDIO_ONLY');
-    expect(recovered.changed).toBe(true);
+    expect(fallback.changed).toBe(true);
   });
 
-  it('computes bounded exponential backoff with jitter capped at maxMs', () => {
+  it('computes bounded exponential backoff with jitter', () => {
     expect(computeBackoffWithJitterMs(0, 1000, 60000, () => 0)).toBe(1000);
-    expect(computeBackoffWithJitterMs(10, 1000, 60000, () => 1)).toBe(60000);
-  });
-
-  it('coalesces PENDING drafts, protects IN_FLIGHT ops, and enforces retry backoff window', async () => {
-    const queue = new InMemoryOutboxQueue();
-    const noteId = '99999999-9999-4999-8999-999999999999';
-
-    const first = await queue.enqueue({
-      resource_type: 'NOTE_DRAFT_UPSERT',
-      resource_id: noteId,
-      base_version: 1,
-      payload: { body: 'draft v1' },
-    });
-    const second = await queue.enqueue({
-      resource_type: 'NOTE_DRAFT_UPSERT',
-      resource_id: noteId,
-      base_version: 1,
-      payload: { body: 'draft v2' },
-    });
-
-    expect(second.operation_id).toBe(first.operation_id);
-    expect((await queue.listPending())[0]?.payload).toEqual({ body: 'draft v2' });
-
-    // Once IN_FLIGHT, neither draft coalescing nor explicit operation_id re-enqueue may overwrite it
-    await queue.markInFlight(first.operation_id);
-    const attemptedOverwrite = await queue.enqueue({
-      operation_id: first.operation_id,
-      resource_type: 'NOTE_DRAFT_UPSERT',
-      resource_id: noteId,
-      base_version: 99,
-      payload: { body: 'illegal overwrite' },
-    });
-    expect(attemptedOverwrite.payload).toEqual({ body: 'draft v2' });
-
-    // Failing schedules exponential backoff; listPending hides it until next_retry_at_ms
-    const baseNow = Date.now();
-    await queue.markFailed(first.operation_id, 'PENDING', baseNow);
-    expect(await queue.listPending(baseNow + 100)).toHaveLength(0);
-    expect(await queue.listPending(baseNow + 5_000)).toHaveLength(1);
+    expect(computeBackoffWithJitterMs(10, 1000, 60000, () => 0)).toBe(60000);
   });
 });

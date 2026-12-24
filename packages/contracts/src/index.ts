@@ -76,7 +76,7 @@ export type JoinTokenResponse = z.infer<typeof JoinTokenResponseSchema>;
 
 export const CreateConsultationMessageRequestSchema = z.object({
   client_message_id: z.string().uuid(),
-  body: z.string().trim().min(1).max(2000),
+  body: z.string().min(1).max(2000),
 });
 export type CreateConsultationMessageRequest = z.infer<
   typeof CreateConsultationMessageRequestSchema
@@ -181,18 +181,4 @@ export const DEFAULT_TIER_POLICY = {
   minAvailableBitrateKbps: 200,
   upgradeStableDurationMs: 20_000,
   noMediaFallbackTimeoutMs: 15_000,
-} as const;
-
-// ============================================================================
-// Shared Seeded Development UUIDs (Used Across All 3 Tracks)
-// ============================================================================
-
-export const SEED_IDS = {
-  HOSPITAL_A_ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-  HOSPITAL_B_ID: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
-  CLINICIAN_A_ID: '11111111-1111-4111-8111-111111111111',
-  PATIENT_A_ID: '22222222-2222-4222-8222-222222222222',
-  PHARMACIST_A_ID: '77777777-7777-4777-8777-777777777777',
-  ADMIN_A_ID: '88888888-8888-4888-8888-888888888888',
-  APPOINTMENT_A_ID: '33333333-3333-4333-8333-333333333333',
 } as const;
