@@ -7,6 +7,7 @@ dist/
 build/
 .turbo/
 .expo/
+.ab/
 web-build/
 android/
 ios/

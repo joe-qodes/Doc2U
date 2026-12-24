@@ -38,7 +38,7 @@ export class Doc2UApiClient {
   constructor(config: ApiClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
     this.getAuthHeaders = config.getAuthHeaders ?? (() => ({}));
-    this.fetchImpl = config.fetchImpl ?? fetch;
+    this.fetchImpl = config.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
   }
 
   private async request<T>(
@@ -66,14 +66,24 @@ export class Doc2UApiClient {
       headers['If-Match'] = options.ifMatch;
     }
 
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: options.method ?? 'GET',
-      headers,
-      credentials: 'include',
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-    });
+    let res: Response;
+    try {
+      res = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: options.method ?? 'GET',
+        headers,
+        credentials: 'include',
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+    } catch (networkErr) {
+      throw new ApiError(0, {
+        code: 'INTERNAL_ERROR',
+        message:
+          networkErr instanceof Error ? networkErr.message : 'Network request failed',
+        request_id: 'offline',
+      });
+    }
 
-    const json = await res.json().catch(() => null);
+    const json = res.status === 204 ? undefined : await res.json().catch(() => null);
 
     if (!res.ok) {
       const parsedError = ErrorEnvelopeSchema.safeParse(json);
@@ -98,6 +108,13 @@ export class Doc2UApiClient {
       method: 'POST',
       body: input,
       idempotencyKey,
+      schema: ConsultationSchema,
+    });
+  }
+
+  getConsultation(consultationId: string): Promise<Consultation> {
+    return this.request(`/consultations/${encodeURIComponent(consultationId)}`, {
+      method: 'GET',
       schema: ConsultationSchema,
     });
   }
