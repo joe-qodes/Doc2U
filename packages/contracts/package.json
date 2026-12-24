@@ -3,10 +3,12 @@
   "version": "0.1.0",
   "private": true,
   "main": "./dist/index.js",
+  "react-native": "./src/index.ts",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
+      "react-native": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },

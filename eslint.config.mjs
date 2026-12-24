@@ -43,7 +43,18 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['../*/internal/*', '../*/repositories/*', '../*/schema*'],
+              group: [
+                '../*/*.repository',
+                '../*/*.repository.*',
+                '../../*/*.repository',
+                '../../*/*.repository.*',
+                '../*/internal/**',
+                '../../*/internal/**',
+                '../*/repositories/**',
+                '../../*/repositories/**',
+                '../*/schema*',
+                '../../*/schema*',
+              ],
               message:
                 'Cross-module internal imports are forbidden (ADR-001). Import from the other module public service or index instead.',
             },
