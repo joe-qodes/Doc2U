@@ -258,3 +258,5 @@ export class AdaptiveTierController {
     return { tier: this.currentTier, changed: this.currentTier !== previous };
   }
 }
+
+export * from './telemetry';

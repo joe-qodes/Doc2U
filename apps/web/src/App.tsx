@@ -1,31 +1,74 @@
 import { Doc2UApiClient } from '@doc2u/api-client';
 import {
+  DEFAULT_TIER_POLICY,
   SEED_IDS,
   type ConsultationMessage,
   type ConsultationTier,
   type Role,
   type ServerWsEvent,
 } from '@doc2u/contracts';
-import { AdaptiveTierController, InMemoryOutboxQueue } from '@doc2u/sync-core';
-import { Room, RoomEvent, Track, type LocalVideoTrack, type RemoteTrack } from 'livekit-client';
+import {
+  AdaptiveTierController,
+  flushOutboxQueue,
+  InMemoryOutboxQueue,
+  parseWebRtcStatsReports,
+  Qa06MetricsRecorder,
+  type ParsedRtcSnapshot,
+  type Qa06Summary,
+  type StatsReportLike,
+} from '@doc2u/sync-core';
+import {
+  ConnectionState,
+  Room,
+  RoomEvent,
+  Track,
+  VideoQuality,
+  type LocalVideoTrack,
+  type RemoteTrack,
+} from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3000/ws';
 
+async function collectRoomStatsReports(room: Room): Promise<StatsReportLike[]> {
+  const promises: Promise<RTCStatsReport | undefined>[] = [];
+
+  for (const pub of room.localParticipant.trackPublications.values()) {
+    if (pub.track) {
+      promises.push(pub.track.getRTCStatsReport());
+    }
+  }
+  for (const participant of room.remoteParticipants.values()) {
+    for (const pub of participant.trackPublications.values()) {
+      if (pub.track) {
+        promises.push(pub.track.getRTCStatsReport());
+      }
+    }
+  }
+
+  const resolved = await Promise.all(promises);
+  return resolved.filter((r): r is RTCStatsReport => Boolean(r)) as unknown as StatsReportLike[];
+}
+
 export function App() {
-  const [devRole, setDevRole] = useState< Extract<Role, 'CLINICIAN' | 'PATIENT'> >('CLINICIAN');
+  const [devRole, setDevRole] = useState<Extract<Role, 'CLINICIAN' | 'PATIENT'>>('CLINICIAN');
   const [appointmentId, setAppointmentId] = useState<string>(SEED_IDS.APPOINTMENT_A_ID);
   const [consultationId, setConsultationId] = useState('');
   const [callState, setCallState] = useState<
-    'IDLE' | 'WAITING' | 'CONNECTING' | 'CONNECTED' | 'ENDED'
+    'IDLE' | 'WAITING' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ENDED'
   >('IDLE');
   const [tier, setTier] = useState<ConsultationTier>('TIER_2_AUDIO_ONLY');
   const [manualAudioOnly, setManualAudioOnly] = useState(true);
   const [micMuted, setMicMuted] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [remoteCount, setRemoteCount] = useState(0);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
   const [statusLog, setStatusLog] = useState<string>('Ready to open or join a consultation.');
+
+  // Live QA-06 network telemetry state
+  const [latestSnapshot, setLatestSnapshot] = useState<ParsedRtcSnapshot | null>(null);
+  const [qaSummary, setQaSummary] = useState<Qa06Summary | null>(null);
 
   // Tier 3 asynchronous fallback messaging state
   const [messages, setMessages] = useState<ConsultationMessage[]>([]);
@@ -33,14 +76,18 @@ export function App() {
 
   const roomRef = useRef<Room | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const statsTimerRef = useRef<number | null>(null);
+  const prevSnapshotRef = useRef<ParsedRtcSnapshot | null>(null);
+  const lastTierRef = useRef<ConsultationTier>('TIER_2_AUDIO_ONLY');
+  const activeConsultationIdRef = useRef<string>('');
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement | null>(null);
   const localVideoRef = useRef<HTMLVideoElement | null>(null);
   const tierControllerRef = useRef(new AdaptiveTierController('TIER_2_AUDIO_ONLY'));
+  const recorderRef = useRef(new Qa06MetricsRecorder());
   const outboxRef = useRef(new InMemoryOutboxQueue());
 
-  const actorUserId =
-    devRole === 'CLINICIAN' ? SEED_IDS.CLINICIAN_A_ID : SEED_IDS.PATIENT_A_ID;
+  const actorUserId = devRole === 'CLINICIAN' ? SEED_IDS.CLINICIAN_A_ID : SEED_IDS.PATIENT_A_ID;
 
   const api = useMemo(
     () =>
@@ -55,6 +102,13 @@ export function App() {
     [actorUserId, devRole],
   );
 
+  const stopStatsPolling = useCallback(() => {
+    if (statsTimerRef.current !== null) {
+      window.clearInterval(statsTimerRef.current);
+      statsTimerRef.current = null;
+    }
+  }, []);
+
   const refreshMessages = useCallback(
     async (targetId: string) => {
       if (!targetId) return;
@@ -68,14 +122,46 @@ export function App() {
     [api],
   );
 
-  useEffect(() => {
-    return () => {
-      void roomRef.current?.disconnect();
-      wsRef.current?.close();
-    };
+  const flushPendingMessages = useCallback(async () => {
+    const result = await flushOutboxQueue(outboxRef.current, async (record) => {
+      if (record.resource_type !== 'CONSULTATION_MESSAGE_CREATE') {
+        return { status: 'REJECTED' };
+      }
+      const clientMessageId = String(record.payload.client_message_id ?? record.operation_id);
+      const body = String(record.payload.body ?? '');
+      try {
+        await api.sendMessage(record.resource_id, {
+          client_message_id: clientMessageId,
+          body,
+        });
+        return { status: 'ACKNOWLEDGED' };
+      } catch {
+        return { status: 'RETRY' };
+      }
+    });
+
+    const remaining = (await outboxRef.current.listPending(Date.now() + 86_400_000)).length;
+    setPendingOutboxCount(remaining);
+
+    if (result.flushed > 0 && activeConsultationIdRef.current) {
+      await refreshMessages(activeConsultationIdRef.current);
+      setStatusLog(`Flushed ${result.flushed} queued message(s) after reconnection.`);
+    }
+  }, [api, refreshMessages]);
+
+  const sendTierSignal = useCallback((targetConsultationId: string, nextTier: ConsultationTier) => {
+    if (wsRef.current?.readyState === WebSocket.OPEN && targetConsultationId) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'consultation.tier',
+          consultation_id: targetConsultationId,
+          tier: nextTier,
+        }),
+      );
+    }
   }, []);
 
-  function attachLocalVideoPreview(room: Room, enabled: boolean) {
+  const attachLocalVideoPreview = useCallback((room: Room, enabled: boolean) => {
     if (!localVideoRef.current) return;
     const pub = room.localParticipant.getTrackPublication(Track.Source.Camera);
     const track = pub?.videoTrack as LocalVideoTrack | undefined;
@@ -84,6 +170,133 @@ export function App() {
     } else {
       localVideoRef.current.srcObject = null;
     }
+  }, []);
+
+  const applyTierToMedia = useCallback(
+    async (room: Room, nextTier: ConsultationTier, isRecoveryToVideo = false) => {
+      const enableVideo = nextTier === 'TIER_1_VIDEO_AUDIO';
+      await room.localParticipant.setCameraEnabled(enableVideo);
+      attachLocalVideoPreview(room, enableVideo);
+
+      for (const participant of room.remoteParticipants.values()) {
+        for (const pub of participant.videoTrackPublications.values()) {
+          pub.setEnabled(enableVideo);
+          if (enableVideo && isRecoveryToVideo) {
+            // Build Plan p. 12: After 20s of good samples, try the lowest simulcast video layer
+            pub.setVideoQuality(VideoQuality.LOW);
+          }
+        }
+      }
+    },
+    [attachLocalVideoPreview],
+  );
+
+  const startStatsPolling = useCallback(
+    (room: Room, targetConsultationId: string) => {
+      stopStatsPolling();
+      prevSnapshotRef.current = null;
+      let inFlight = false;
+
+      statsTimerRef.current = window.setInterval(() => {
+        if (inFlight || roomRef.current !== room) return;
+        inFlight = true;
+        void (async () => {
+          try {
+            const mediaConnected = room.state === ConnectionState.Connected;
+            const reports = mediaConnected ? await collectRoomStatsReports(room) : [];
+            if (roomRef.current !== room) return;
+            const nowMs = Date.now();
+
+            const snapshot = parseWebRtcStatsReports(
+              reports,
+              prevSnapshotRef.current,
+              nowMs,
+              mediaConnected,
+            );
+            prevSnapshotRef.current = snapshot;
+            setLatestSnapshot(snapshot);
+
+            const decision = tierControllerRef.current.evaluate(snapshot);
+            const previousTier = lastTierRef.current;
+            const eventNote = decision.changed
+              ? `auto:${previousTier}->${decision.tier}`
+              : '';
+
+            recorderRef.current.record(snapshot, decision.tier, room.state, eventNote);
+            setQaSummary(recorderRef.current.getSummary());
+
+            if (decision.changed) {
+              lastTierRef.current = decision.tier;
+              setTier(decision.tier);
+              sendTierSignal(targetConsultationId, decision.tier);
+
+              if (decision.tier === 'TIER_2_AUDIO_ONLY') {
+                await applyTierToMedia(room, 'TIER_2_AUDIO_ONLY');
+                setStatusLog(
+                  previousTier === 'TIER_1_VIDEO_AUDIO'
+                    ? `Weak link detected (${snapshot.packetLossPercent}% loss, ${snapshot.rttMs} ms RTT, ${snapshot.availableBitrateKbps} kbps) — auto-switched to Audio-Only to protect voice.`
+                    : 'Media recovered — resumed Audio-Only first.',
+                );
+              } else if (decision.tier === 'TIER_1_VIDEO_AUDIO') {
+                await applyTierToMedia(room, 'TIER_1_VIDEO_AUDIO', true);
+                setStatusLog('Link stable for 20s — restored video on lowest simulcast layer.');
+              } else if (decision.tier === 'TIER_3_ASYNC_MESSAGING') {
+                await applyTierToMedia(room, 'TIER_3_ASYNC_MESSAGING');
+                setStatusLog(
+                  'No media for 15s — switched to Tier 3 asynchronous messaging fallback.',
+                );
+              }
+            }
+          } finally {
+            inFlight = false;
+          }
+        })();
+      }, DEFAULT_TIER_POLICY.sampleIntervalMs);
+    },
+    [applyTierToMedia, sendTierSignal, stopStatsPolling],
+  );
+
+  // Sync triggers: reconnect / online / visibilitychange (no Chromium-only Background Sync)
+  useEffect(() => {
+    const triggerFlush = () => {
+      void flushPendingMessages();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') triggerFlush();
+    };
+
+    window.addEventListener('online', triggerFlush);
+    document.addEventListener('visibilitychange', onVisibility);
+    const retryTimer = window.setInterval(triggerFlush, 5_000);
+
+    return () => {
+      window.removeEventListener('online', triggerFlush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.clearInterval(retryTimer);
+    };
+  }, [flushPendingMessages]);
+
+  useEffect(() => {
+    activeConsultationIdRef.current = consultationId.trim();
+  }, [consultationId]);
+
+  useEffect(() => {
+    return () => {
+      stopStatsPolling();
+      void roomRef.current?.disconnect();
+      wsRef.current?.close();
+    };
+  }, [stopStatsPolling]);
+
+  function handleRoleChange(nextRole: 'CLINICIAN' | 'PATIENT') {
+    // Cleanly close previous role's waiting room socket so stale identity never lingers
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+      setReadyCount(0);
+    }
+    setDevRole(nextRole);
+    setStatusLog(`Switched dev role to ${nextRole}. Rejoin waiting room if needed.`);
   }
 
   function buildWsUrl(): string {
@@ -113,7 +326,9 @@ export function App() {
           consultation_id: targetConsultationId,
         }),
       );
-      setCallState((prev) => (prev === 'CONNECTED' ? prev : 'WAITING'));
+      setCallState((prev) =>
+        prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING',
+      );
     };
 
     ws.onmessage = (event) => {
@@ -127,14 +342,8 @@ export function App() {
       if (parsed.type === 'consultation.state') {
         setReadyCount(parsed.ready_participant_count);
       } else if (parsed.type === 'consultation.tier') {
+        lastTierRef.current = parsed.tier;
         setTier(parsed.tier);
-        if (parsed.tier === 'TIER_3_ASYNC_MESSAGING' && roomRef.current) {
-          void roomRef.current.disconnect();
-          roomRef.current = null;
-          setRemoteCount(0);
-          setCallState('WAITING');
-          setStatusLog('Peer switched session to Tier 3 asynchronous messaging.');
-        }
       } else if (parsed.type === 'message.delivered') {
         void refreshMessages(targetConsultationId);
       } else if (parsed.type === 'error') {
@@ -147,6 +356,7 @@ export function App() {
     try {
       const created = await api.createConsultation({ appointment_id: appointmentId.trim() });
       setConsultationId(created.id);
+      lastTierRef.current = created.current_tier;
       setTier(created.current_tier);
       setStatusLog(`Consultation ready (ID: ${created.id}). Waiting room joined.`);
       connectWaitingRoom(created.id);
@@ -164,6 +374,7 @@ export function App() {
     }
     try {
       const found = await api.getConsultation(trimmed);
+      lastTierRef.current = found.current_tier;
       setTier(found.current_tier);
       connectWaitingRoom(trimmed);
       await refreshMessages(trimmed);
@@ -189,6 +400,7 @@ export function App() {
 
       const join = await api.getJoinToken(trimmed);
 
+      stopStatsPolling();
       await roomRef.current?.disconnect();
       const room = new Room({
         adaptiveStream: true,
@@ -219,7 +431,19 @@ export function App() {
         track.detach();
       });
 
+      room.on(RoomEvent.Reconnecting, () => {
+        setCallState('RECONNECTING');
+        setStatusLog('Connection interrupted — attempting automatic reconnection...');
+      });
+
+      room.on(RoomEvent.Reconnected, () => {
+        setCallState('CONNECTED');
+        setStatusLog('Reconnected automatically! Audio-first link restored.');
+        void flushPendingMessages();
+      });
+
       room.on(RoomEvent.Disconnected, () => {
+        stopStatsPolling();
         setCallState('ENDED');
         setRemoteCount(0);
         setStatusLog('Call disconnected.');
@@ -234,13 +458,14 @@ export function App() {
       await room.localParticipant.setCameraEnabled(!manualAudioOnly);
       attachLocalVideoPreview(room, !manualAudioOnly);
 
-      const activeTier: ConsultationTier = manualAudioOnly
-        ? 'TIER_2_AUDIO_ONLY'
-        : 'TIER_1_VIDEO_AUDIO';
+      const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
+      lastTierRef.current = activeTier;
       setTier(activeTier);
       setCallState('CONNECTED');
+      recorderRef.current.reset();
+      startStatsPolling(room, trimmed);
       setStatusLog(
-        `Connected to LiveKit (${manualAudioOnly ? 'Tier 2: Audio-Only' : 'Tier 1: Video + Audio'}).`,
+        `Connected to LiveKit (${manualAudioOnly ? 'Tier 2: Audio-Only' : 'Tier 1: Video + Audio'}). QA-06 stats polling active (2s).`,
       );
     } catch (err) {
       setCallState('IDLE');
@@ -259,45 +484,50 @@ export function App() {
     const nextAudioOnly = !manualAudioOnly;
     setManualAudioOnly(nextAudioOnly);
     const nextTier = tierControllerRef.current.setManualAudioOnly(nextAudioOnly, true);
+    lastTierRef.current = nextTier;
     setTier(nextTier);
 
     if (roomRef.current) {
-      await roomRef.current.localParticipant.setCameraEnabled(!nextAudioOnly);
-      attachLocalVideoPreview(roomRef.current, !nextAudioOnly);
+      await applyTierToMedia(roomRef.current, nextTier);
     }
-    if (wsRef.current?.readyState === WebSocket.OPEN && consultationId.trim()) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'consultation.tier',
-          consultation_id: consultationId.trim(),
-          tier: nextTier,
-        }),
-      );
-    }
+    sendTierSignal(consultationId.trim(), nextTier);
   }
 
   async function handleSwitchToTier3Fallback() {
+    stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
+    lastTierRef.current = 'TIER_3_ASYNC_MESSAGING';
     setTier('TIER_3_ASYNC_MESSAGING');
     setCallState('WAITING');
     setStatusLog('Switched to Tier 3 asynchronous store-and-forward messaging.');
-    if (wsRef.current?.readyState === WebSocket.OPEN && consultationId.trim()) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'consultation.tier',
-          consultation_id: consultationId.trim(),
-          tier: 'TIER_3_ASYNC_MESSAGING',
-        }),
-      );
-    }
+    sendTierSignal(consultationId.trim(), 'TIER_3_ASYNC_MESSAGING');
   }
 
   async function handleLeaveCall() {
+    stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
     setCallState('ENDED');
     setRemoteCount(0);
+  }
+
+  function handleResetQa06() {
+    recorderRef.current.reset();
+    setQaSummary(null);
+    setStatusLog('QA-06 metrics recorder reset.');
+  }
+
+  function handleExportQa06Csv() {
+    const csv = recorderRef.current.toCsv();
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `doc2u-qa06-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatusLog('Exported QA-06 WebRTC metrics CSV (no clinical text included).');
   }
 
   async function handleSendMessage() {
@@ -308,33 +538,22 @@ export function App() {
     const clientMessageId = crypto.randomUUID();
     setDraftMessage('');
 
-    const queued = await outboxRef.current.enqueue({
+    await outboxRef.current.enqueue({
       operation_id: clientMessageId,
       resource_type: 'CONSULTATION_MESSAGE_CREATE',
       resource_id: trimmedId,
       base_version: 0,
       payload: { client_message_id: clientMessageId, body },
     });
-
-    try {
-      await outboxRef.current.markInFlight(queued.operation_id);
-      await api.sendMessage(trimmedId, {
-        client_message_id: clientMessageId,
-        body,
-      });
-      await outboxRef.current.markAcknowledged(queued.operation_id);
-      await refreshMessages(trimmedId);
-    } catch {
-      await outboxRef.current.markFailed(queued.operation_id, 'PENDING');
-      setStatusLog('Message saved to local outbox; will retry on reconnection.');
-    }
+    setPendingOutboxCount((await outboxRef.current.listPending(Date.now() + 86_400_000)).length);
+    await flushPendingMessages();
   }
 
   return (
     <main
       style={{
         fontFamily: 'system-ui, sans-serif',
-        maxWidth: 820,
+        maxWidth: 860,
         margin: '1.5rem auto',
         padding: '0 1rem',
       }}
@@ -343,15 +562,15 @@ export function App() {
         <div>
           <h1 style={{ margin: 0 }}>Doc2U Telehealth — Web PWA</h1>
           <p style={{ margin: '4px 0 0', color: '#475569', fontSize: 14 }}>
-            Audio-first adaptive teleconsultation (LiveKit SFU + /ws waiting room)
+            Audio-first adaptive teleconsultation (LiveKit SFU + /ws waiting room + QA-06 telemetry)
           </p>
         </div>
         <label style={{ fontSize: 13 }}>
           Dev Role:{' '}
           <select
             value={devRole}
-            onChange={(e) => setDevRole(e.target.value as 'CLINICIAN' | 'PATIENT')}
-            disabled={callState === 'CONNECTED'}
+            onChange={(e) => handleRoleChange(e.target.value as 'CLINICIAN' | 'PATIENT')}
+            disabled={callState === 'CONNECTED' || callState === 'RECONNECTING'}
           >
             <option value="CLINICIAN">CLINICIAN (Tab 1)</option>
             <option value="PATIENT">PATIENT (Tab 2)</option>
@@ -389,8 +608,8 @@ export function App() {
       >
         <div style={{ fontSize: 14 }}>
           <strong>Call State:</strong> {callState} | <strong>Tier:</strong> {tier} |{' '}
-          <strong>Waiting Room Ready:</strong> {readyCount} | <strong>Remote Peers:</strong>{' '}
-          {remoteCount}
+          <strong>Waiting Ready:</strong> {readyCount} | <strong>Remote Peers:</strong>{' '}
+          {remoteCount} | <strong>Queued Msgs:</strong> {pendingOutboxCount}
         </div>
         <p style={{ margin: '6px 0 0', color: '#0f766e', fontSize: 14 }}>{statusLog}</p>
       </section>
@@ -454,7 +673,7 @@ export function App() {
           <button
             type="button"
             onClick={() => void handleLeaveCall()}
-            disabled={callState !== 'CONNECTED'}
+            disabled={callState !== 'CONNECTED' && callState !== 'RECONNECTING'}
           >
             End Call
           </button>
@@ -490,6 +709,64 @@ export function App() {
             style={{ width: '100%', height: 260, background: '#1e293b', borderRadius: 8 }}
           />
         </div>
+      </section>
+
+      <section
+        style={{
+          border: '1px solid #cbd5e1',
+          borderRadius: 8,
+          padding: '0.9rem 1rem',
+          marginBottom: '1rem',
+          background: '#f8fafc',
+          fontSize: 13,
+        }}
+      >
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            marginBottom: 6,
+          }}
+        >
+          <strong>Live Network Telemetry & QA-06 Recorder (2s WebRTC Stats)</strong>
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button type="button" onClick={handleResetQa06}>
+              Reset Metrics
+            </button>
+            <button
+              type="button"
+              onClick={handleExportQa06Csv}
+              disabled={!qaSummary || qaSummary.sampleCount === 0}
+            >
+              Export QA-06 CSV
+            </button>
+          </div>
+        </div>
+        {latestSnapshot ? (
+          <div style={{ color: '#334155', lineHeight: 1.6 }}>
+            <div>
+              <strong>Loss:</strong> {latestSnapshot.packetLossPercent}% | <strong>RTT:</strong>{' '}
+              {latestSnapshot.rttMs} ms | <strong>Avail. Bitrate:</strong>{' '}
+              {latestSnapshot.availableBitrateKbps} kbps | <strong>Jitter:</strong>{' '}
+              {latestSnapshot.jitterMs} ms
+            </div>
+            {qaSummary && (
+              <div>
+                <strong>Samples:</strong> {qaSummary.sampleCount} |{' '}
+                <strong>Degrade Latency:</strong>{' '}
+                {qaSummary.degradeToAudioLatencyMs === null
+                  ? '—'
+                  : `${(qaSummary.degradeToAudioLatencyMs / 1000).toFixed(1)}s`}{' '}
+                | <strong>Intelligible Audio:</strong> {qaSummary.intelligibleAudioPercent}% |{' '}
+                <strong>Freeze Ratio:</strong> {(qaSummary.freezeRatio * 100).toFixed(1)}% |{' '}
+                <strong>Data/min:</strong> {qaSummary.dataPerMinuteMB} MB
+              </div>
+            )}
+          </div>
+        ) : (
+          <div style={{ color: '#64748b' }}>Join a LiveKit call to start collecting stats.</div>
+        )}
       </section>
 
       <section

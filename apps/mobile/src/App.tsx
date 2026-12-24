@@ -1,68 +1,175 @@
 import { Doc2UApiClient } from '@doc2u/api-client';
 import {
+  DEFAULT_TIER_POLICY,
   SEED_IDS,
   type ConsultationMessage,
   type ConsultationTier,
   type JoinTokenResponse,
   type ServerWsEvent,
 } from '@doc2u/contracts';
-import { InMemoryOutboxQueue } from '@doc2u/sync-core';
+import {
+  AdaptiveTierController,
+  flushOutboxQueue,
+  InMemoryOutboxQueue,
+  parseWebRtcStatsReports,
+  Qa06MetricsRecorder,
+  type ParsedRtcSnapshot,
+  type Qa06Summary,
+  type StatsReportLike,
+} from '@doc2u/sync-core';
 import {
   AudioSession,
   isTrackReference,
   LiveKitRoom,
   useLocalParticipant,
   useRemoteParticipants,
+  useRoomContext,
   useTracks,
   VideoTrack,
 } from '@livekit/react-native';
 import { StatusBar } from 'expo-status-bar';
-import { RemoteTrackPublication, Track } from 'livekit-client';
+import { ConnectionState, RemoteTrackPublication, RoomEvent, Track, VideoQuality } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   SafeAreaView,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
 
-const API_BASE_URL =
-  process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:3000/api/v1';
+const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:3000/api/v1';
 const WS_URL = process.env.EXPO_PUBLIC_WS_URL ?? 'ws://10.0.2.2:3000/ws';
 
 function ActiveRoomMediaView({
+  tier,
   manualAudioOnly,
   micMuted,
+  tierController,
+  recorder,
+  onAutoTierChange,
+  onTelemetryUpdate,
+  onConnectionStateChange,
 }: {
+  tier: ConsultationTier;
   manualAudioOnly: boolean;
   micMuted: boolean;
+  tierController: AdaptiveTierController;
+  recorder: Qa06MetricsRecorder;
+  onAutoTierChange: (nextTier: ConsultationTier, reason: string) => void;
+  onTelemetryUpdate: (snapshot: ParsedRtcSnapshot, summary: Qa06Summary) => void;
+  onConnectionStateChange: (state: 'CONNECTED' | 'RECONNECTING') => void;
 }) {
+  const room = useRoomContext();
   const { localParticipant } = useLocalParticipant();
   const remoteParticipants = useRemoteParticipants();
   const tracks = useTracks([Track.Source.Camera], { onlySubscribed: true });
+  const prevSnapshotRef = useRef<ParsedRtcSnapshot | null>(null);
+  const videoEnabled = tier === 'TIER_1_VIDEO_AUDIO';
 
   useEffect(() => {
     void localParticipant.setMicrophoneEnabled(!micMuted);
   }, [localParticipant, micMuted]);
 
   useEffect(() => {
-    void localParticipant.setCameraEnabled(!manualAudioOnly);
-  }, [localParticipant, manualAudioOnly]);
+    void localParticipant.setCameraEnabled(videoEnabled);
+  }, [localParticipant, videoEnabled]);
 
-  // Explicitly pause/resume incoming remote video streams on the SFU when toggling Audio-Only
+  // Explicitly pause/resume incoming remote video streams on the SFU when tier changes
   useEffect(() => {
     for (const participant of remoteParticipants) {
       for (const pub of participant.videoTrackPublications.values()) {
         if (pub instanceof RemoteTrackPublication) {
           pub.setSubscribed(true);
-          pub.setEnabled(!manualAudioOnly);
+          pub.setEnabled(videoEnabled);
+          if (videoEnabled) {
+            pub.setVideoQuality(VideoQuality.LOW);
+          }
         }
       }
     }
-  }, [remoteParticipants, manualAudioOnly, tracks.length]);
+  }, [remoteParticipants, videoEnabled, tracks.length]);
+
+  // Track LiveKit automatic reconnection lifecycle cleanly
+  useEffect(() => {
+    const onReconnecting = () => onConnectionStateChange('RECONNECTING');
+    const onReconnected = () => onConnectionStateChange('CONNECTED');
+    room.on(RoomEvent.Reconnecting, onReconnecting);
+    room.on(RoomEvent.Reconnected, onReconnected);
+    return () => {
+      room.off(RoomEvent.Reconnecting, onReconnecting);
+      room.off(RoomEvent.Reconnected, onReconnected);
+    };
+  }, [room, onConnectionStateChange]);
+
+  // Real 2-second WebRTC getStats() polling loop (shared AdaptiveTierController & QA-06 recorder)
+  useEffect(() => {
+    prevSnapshotRef.current = null;
+    let cancelled = false;
+    let inFlight = false;
+
+    const interval = setInterval(() => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
+      void (async () => {
+        try {
+          const mediaConnected = room.state === ConnectionState.Connected;
+          const promises: Promise<unknown>[] = [];
+
+          if (mediaConnected) {
+            for (const pub of room.localParticipant.trackPublications.values()) {
+              if (pub.track) promises.push(pub.track.getRTCStatsReport());
+            }
+            for (const p of room.remoteParticipants.values()) {
+              for (const pub of p.trackPublications.values()) {
+                if (pub.track) promises.push(pub.track.getRTCStatsReport());
+              }
+            }
+          }
+
+          const resolved = await Promise.all(promises);
+          if (cancelled) return;
+          const reports = resolved.filter(Boolean) as unknown as StatsReportLike[];
+          const snapshot = parseWebRtcStatsReports(
+            reports,
+            prevSnapshotRef.current,
+            Date.now(),
+            mediaConnected,
+          );
+          prevSnapshotRef.current = snapshot;
+
+          const decision = tierController.evaluate(snapshot);
+          recorder.record(
+            snapshot,
+            decision.tier,
+            room.state,
+            decision.changed ? `auto:${decision.tier}` : '',
+          );
+          onTelemetryUpdate(snapshot, recorder.getSummary());
+
+          if (decision.changed) {
+            const reason =
+              decision.tier === 'TIER_2_AUDIO_ONLY'
+                ? `Auto-switched to Audio-Only (${snapshot.packetLossPercent}% loss, ${snapshot.rttMs}ms RTT).`
+                : decision.tier === 'TIER_1_VIDEO_AUDIO'
+                  ? 'Link stable for 20s — restored video on lowest simulcast layer.'
+                  : 'No media for 15s — switched to Tier 3 messaging fallback.';
+            onAutoTierChange(decision.tier, reason);
+          }
+        } finally {
+          inFlight = false;
+        }
+      })();
+    }, DEFAULT_TIER_POLICY.sampleIntervalMs);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+    };
+  }, [room, tierController, recorder, onAutoTierChange, onTelemetryUpdate]);
 
   const remoteCameraTrack = tracks.find(
     (t) => isTrackReference(t) && !t.participant.isLocal,
@@ -74,11 +181,11 @@ function ActiveRoomMediaView({
   return (
     <View style={styles.mediaBox}>
       <Text style={styles.meta}>
-        Remote participants in room: {remoteParticipants.length} | Mic:{' '}
-        {micMuted ? 'Muted' : 'Live'}
+        Remote participants: {remoteParticipants.length} | Mic: {micMuted ? 'Muted' : 'Live'} |{' '}
+        Mode: {manualAudioOnly ? 'Manual Audio-Only' : tier}
       </Text>
 
-      {!manualAudioOnly && (
+      {videoEnabled && (
         <View style={styles.videoGrid}>
           {remoteCameraTrack && isTrackReference(remoteCameraTrack) ? (
             <VideoTrack
@@ -113,13 +220,16 @@ function ActiveRoomMediaView({
 export function App() {
   const [consultationId, setConsultationId] = useState('');
   const [callState, setCallState] = useState<
-    'IDLE' | 'WAITING' | 'CONNECTING' | 'CONNECTED' | 'ENDED'
+    'IDLE' | 'WAITING' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ENDED'
   >('IDLE');
   const [tier, setTier] = useState<ConsultationTier>('TIER_2_AUDIO_ONLY');
   const [manualAudioOnly, setManualAudioOnly] = useState(true);
   const [micMuted, setMicMuted] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
+  const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
   const [joinSession, setJoinSession] = useState<JoinTokenResponse | null>(null);
+  const [latestSnapshot, setLatestSnapshot] = useState<ParsedRtcSnapshot | null>(null);
+  const [qaSummary, setQaSummary] = useState<Qa06Summary | null>(null);
   const [statusMessage, setStatusMessage] = useState(
     'Open a consultation or paste Consultation UUID from Web.',
   );
@@ -128,6 +238,9 @@ export function App() {
   const [draftMessage, setDraftMessage] = useState('');
 
   const wsRef = useRef<WebSocket | null>(null);
+  const activeConsultationIdRef = useRef('');
+  const tierControllerRef = useRef(new AdaptiveTierController('TIER_2_AUDIO_ONLY'));
+  const recorderRef = useRef(new Qa06MetricsRecorder());
   const outboxRef = useRef(new InMemoryOutboxQueue());
 
   const api = useMemo(
@@ -156,12 +269,43 @@ export function App() {
     [api],
   );
 
+  const flushPendingMessages = useCallback(async () => {
+    const result = await flushOutboxQueue(outboxRef.current, async (record) => {
+      if (record.resource_type !== 'CONSULTATION_MESSAGE_CREATE') {
+        return { status: 'REJECTED' };
+      }
+      const clientMessageId = String(record.payload.client_message_id ?? record.operation_id);
+      const body = String(record.payload.body ?? '');
+      try {
+        await api.sendMessage(record.resource_id, { client_message_id: clientMessageId, body });
+        return { status: 'ACKNOWLEDGED' };
+      } catch {
+        return { status: 'RETRY' };
+      }
+    });
+
+    const remaining = (await outboxRef.current.listPending(Date.now() + 86_400_000)).length;
+    setPendingOutboxCount(remaining);
+    if (result.flushed > 0 && activeConsultationIdRef.current) {
+      await refreshMessages(activeConsultationIdRef.current);
+      setStatusMessage(`Flushed ${result.flushed} queued message(s).`);
+    }
+  }, [api, refreshMessages]);
+
   useEffect(() => {
+    activeConsultationIdRef.current = consultationId.trim();
+  }, [consultationId]);
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      void flushPendingMessages();
+    }, 5_000);
     return () => {
+      clearInterval(timer);
       wsRef.current?.close();
       void AudioSession.stopAudioSession();
     };
-  }, []);
+  }, [flushPendingMessages]);
 
   function buildWsUrl(): string {
     const sep = WS_URL.includes('?') ? '&' : '?';
@@ -191,7 +335,9 @@ export function App() {
           consultation_id: targetConsultationId,
         }),
       );
-      setCallState((prev) => (prev === 'CONNECTED' ? prev : 'WAITING'));
+      setCallState((prev) =>
+        prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING',
+      );
     };
 
     ws.onmessage = (event) => {
@@ -206,12 +352,6 @@ export function App() {
         setReadyCount(parsed.ready_participant_count);
       } else if (parsed.type === 'consultation.tier') {
         setTier(parsed.tier);
-        if (parsed.tier === 'TIER_3_ASYNC_MESSAGING') {
-          setJoinSession(null);
-          void AudioSession.stopAudioSession();
-          setCallState('WAITING');
-          setStatusMessage('Session switched to Tier 3 asynchronous messaging.');
-        }
       } else if (parsed.type === 'message.delivered') {
         void refreshMessages(targetConsultationId);
       } else if (parsed.type === 'error') {
@@ -219,6 +359,49 @@ export function App() {
       }
     };
   }
+
+  const sendTierSignal = useCallback((nextTier: ConsultationTier) => {
+    const id = activeConsultationIdRef.current;
+    if (wsRef.current?.readyState === WebSocket.OPEN && id) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'consultation.tier',
+          consultation_id: id,
+          tier: nextTier,
+        }),
+      );
+    }
+  }, []);
+
+  const handleAutoTierChange = useCallback(
+    (nextTier: ConsultationTier, reason: string) => {
+      setTier(nextTier);
+      setStatusMessage(reason);
+      sendTierSignal(nextTier);
+    },
+    [sendTierSignal],
+  );
+
+  const handleTelemetryUpdate = useCallback(
+    (snapshot: ParsedRtcSnapshot, summary: Qa06Summary) => {
+      setLatestSnapshot(snapshot);
+      setQaSummary(summary);
+    },
+    [],
+  );
+
+  const handleRoomConnectionStateChange = useCallback(
+    (state: 'CONNECTED' | 'RECONNECTING') => {
+      setCallState(state);
+      if (state === 'RECONNECTING') {
+        setStatusMessage('Connection interrupted — attempting automatic reconnection...');
+      } else {
+        setStatusMessage('Reconnected automatically! Audio-first link restored.');
+        void flushPendingMessages();
+      }
+    },
+    [flushPendingMessages],
+  );
 
   async function handleOpenFromSeededAppointment() {
     try {
@@ -251,9 +434,11 @@ export function App() {
       await AudioSession.startAudioSession();
 
       const join = await api.getJoinToken(trimmed);
+      const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
+      recorderRef.current.reset();
       setJoinSession(join);
       setMicMuted(false);
-      setTier(manualAudioOnly ? 'TIER_2_AUDIO_ONLY' : 'TIER_1_VIDEO_AUDIO');
+      setTier(activeTier);
     } catch (err) {
       setCallState('IDLE');
       setStatusMessage(err instanceof Error ? err.message : 'Failed to join call');
@@ -263,20 +448,9 @@ export function App() {
   function handleToggleAudioOnly() {
     const nextAudioOnly = !manualAudioOnly;
     setManualAudioOnly(nextAudioOnly);
-    const nextTier: ConsultationTier = nextAudioOnly
-      ? 'TIER_2_AUDIO_ONLY'
-      : 'TIER_1_VIDEO_AUDIO';
+    const nextTier = tierControllerRef.current.setManualAudioOnly(nextAudioOnly, true);
     setTier(nextTier);
-
-    if (wsRef.current?.readyState === WebSocket.OPEN && consultationId.trim()) {
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'consultation.tier',
-          consultation_id: consultationId.trim(),
-          tier: nextTier,
-        }),
-      );
-    }
+    sendTierSignal(nextTier);
   }
 
   async function handleLeave() {
@@ -284,6 +458,14 @@ export function App() {
     await AudioSession.stopAudioSession();
     setCallState('ENDED');
     setStatusMessage('Call ended.');
+  }
+
+  async function handleShareCsv() {
+    const csv = recorderRef.current.toCsv();
+    await Share.share({
+      title: 'Doc2U QA-06 WebRTC Telemetry CSV',
+      message: csv,
+    });
   }
 
   async function handleSendMessage() {
@@ -294,23 +476,15 @@ export function App() {
     const clientMessageId = crypto.randomUUID();
     setDraftMessage('');
 
-    const queued = await outboxRef.current.enqueue({
+    await outboxRef.current.enqueue({
       operation_id: clientMessageId,
       resource_type: 'CONSULTATION_MESSAGE_CREATE',
       resource_id: trimmed,
       base_version: 0,
       payload: { client_message_id: clientMessageId, body },
     });
-
-    try {
-      await outboxRef.current.markInFlight(queued.operation_id);
-      await api.sendMessage(trimmed, { client_message_id: clientMessageId, body });
-      await outboxRef.current.markAcknowledged(queued.operation_id);
-      await refreshMessages(trimmed);
-    } catch {
-      await outboxRef.current.markFailed(queued.operation_id, 'PENDING');
-      setStatusMessage('Message saved to outbox; will retry on reconnect.');
-    }
+    setPendingOutboxCount((await outboxRef.current.listPending(Date.now() + 86_400_000)).length);
+    await flushPendingMessages();
   }
 
   return (
@@ -319,7 +493,7 @@ export function App() {
       <ScrollView contentContainerStyle={styles.scroll}>
         <Text style={styles.title}>Doc2U Telehealth — Android</Text>
         <Text style={styles.meta}>
-          State: {callState} | Tier: {tier} | Waiting Ready: {readyCount}
+          State: {callState} | Tier: {tier} | Ready: {readyCount} | Queued: {pendingOutboxCount}
         </Text>
         <Text style={styles.status}>{statusMessage}</Text>
 
@@ -359,11 +533,7 @@ export function App() {
             onPress={() => setMicMuted((m) => !m)}
             disabled={callState !== 'CONNECTED'}
           />
-          <Button
-            title="End Call"
-            onPress={() => void handleLeave()}
-            disabled={!joinSession}
-          />
+          <Button title="End Call" onPress={() => void handleLeave()} disabled={!joinSession} />
         </View>
 
         {joinSession && (
@@ -377,8 +547,9 @@ export function App() {
             onConnected={() => {
               setCallState('CONNECTED');
               setStatusMessage(
-                `Connected (${manualAudioOnly ? 'Audio-Only' : 'Video + Audio'}).`,
+                `Connected (${manualAudioOnly ? 'Audio-Only' : 'Video + Audio'}). QA-06 stats active.`,
               );
+              void flushPendingMessages();
             }}
             onDisconnected={() => {
               setJoinSession(null);
@@ -389,9 +560,42 @@ export function App() {
               setStatusMessage(err.message);
             }}
           >
-            <ActiveRoomMediaView manualAudioOnly={manualAudioOnly} micMuted={micMuted} />
+            <ActiveRoomMediaView
+              tier={tier}
+              manualAudioOnly={manualAudioOnly}
+              micMuted={micMuted}
+              tierController={tierControllerRef.current}
+              recorder={recorderRef.current}
+              onAutoTierChange={handleAutoTierChange}
+              onTelemetryUpdate={handleTelemetryUpdate}
+              onConnectionStateChange={handleRoomConnectionStateChange}
+            />
           </LiveKitRoom>
         )}
+
+        <View style={styles.telemetryBox}>
+          <Text style={styles.sectionTitle}>QA-06 Network Telemetry (2s)</Text>
+          {latestSnapshot ? (
+            <Text style={styles.meta}>
+              Loss: {latestSnapshot.packetLossPercent}% | RTT: {latestSnapshot.rttMs} ms | Bitrate:{' '}
+              {latestSnapshot.availableBitrateKbps} kbps
+              {qaSummary
+                ? `\nSamples: ${qaSummary.sampleCount} | Intelligible: ${qaSummary.intelligibleAudioPercent}% | Degrade: ${
+                    qaSummary.degradeToAudioLatencyMs === null
+                      ? '—'
+                      : `${(qaSummary.degradeToAudioLatencyMs / 1000).toFixed(1)}s`
+                  }`
+                : ''}
+            </Text>
+          ) : (
+            <Text style={styles.meta}>Join a call to record live metrics.</Text>
+          )}
+          <Button
+            title="Share QA-06 CSV"
+            onPress={() => void handleShareCsv()}
+            disabled={!qaSummary || qaSummary.sampleCount === 0}
+          />
+        </View>
 
         <View style={styles.chatBox}>
           <Text style={styles.sectionTitle}>Consultation Messages</Text>
@@ -452,6 +656,14 @@ const styles = StyleSheet.create({
     borderRadius: 8,
     padding: 10,
     gap: 8,
+  },
+  telemetryBox: {
+    borderWidth: 1,
+    borderColor: '#cbd5e1',
+    borderRadius: 8,
+    padding: 12,
+    gap: 8,
+    backgroundColor: '#f8fafc',
   },
   videoGrid: { gap: 8 },
   remoteVideo: {
