@@ -1,0 +1,38 @@
+# Staging / Production LiveKit SFU + Integrated TURN over TLS (Port 443)
+#
+# Per ADR-001 & ADR-003 (Build Plan p. 12):
+# - Deploy on a SEPARATE host/VPS from the NestJS API reverse proxy (both want port 443).
+# - Point DNS (e.g. rtc.yourdomain.com & turn.yourdomain.com) to this host's public IP.
+# - Provision trusted TLS certs (e.g. Let's Encrypt / Certbot); self-signed certs fail WebRTC!
+# - Required firewall ports:
+#     TCP 443 (TURN/TLS + HTTPS), TCP 80 (ACME), TCP 7881 (ICE-TCP),
+#     UDP 3478 (STUN/TURN), UDP 50000-60000 (WebRTC media)
+# - NEVER commit real API keys/secrets to Git. Inject via environment variables:
+#     LIVEKIT_KEYS="<API_KEY>: <32+_CHAR_SECRET>"
+
+port: 7880
+
+rtc:
+  port_range_start: 50000
+  port_range_end: 60000
+  tcp_port: 7881
+  use_external_ip: true
+
+turn:
+  enabled: true
+  domain: turn.example.com
+  tls_port: 443
+  udp_port: 3478
+  # Provided by Let's Encrypt / Caddy / Certbot on the staging VPS:
+  cert_file: /etc/letsencrypt/live/turn.example.com/fullchain.pem
+  key_file: /etc/letsencrypt/live/turn.example.com/privkey.pem
+  external_tls: false
+
+webhook:
+  # Must match the API key configured in LIVEKIT_KEYS and NestJS LIVEKIT_API_KEY
+  api_key: REPLACE_WITH_STAGING_API_KEY
+  urls:
+    - https://api.example.com/api/v1/webhooks/livekit
+
+logging:
+  level: info
