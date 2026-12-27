@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { AdaptiveTierController, InMemoryOutboxQueue } from './index';
 import {
   flushOutboxQueue,
+  outboxResultForHttpStatus,
   parseWebRtcStatsReports,
   Qa06MetricsRecorder,
   type RawWebRtcStatsEntry,
@@ -90,7 +91,7 @@ describe('@doc2u/sync-core telemetry & QA-06 recorder', () => {
     expect(s2.availableBitrateKbps).toBe(800);
   });
 
-  it('falls back to throughput-derived kbps and remote-inbound RTT when BWE is missing', () => {
+  it('reports unknown bitrate (not throughput) and uses remote-inbound RTT when BWE is missing', () => {
     const base = parseWebRtcStatsReports(
       [
         makeReport([
@@ -120,7 +121,7 @@ describe('@doc2u/sync-core telemetry & QA-06 recorder', () => {
       true,
     );
 
-    expect(next.availableBitrateKbps).toBe(100);
+    expect(next.availableBitrateKbps).toBeNull();
     expect(next.rttMs).toBe(140);
   });
 
@@ -204,7 +205,7 @@ describe('@doc2u/sync-core telemetry & QA-06 recorder', () => {
       .mockRejectedValueOnce(new Error('Network down'));
 
     const res = await flushOutboxQueue(queue, sender);
-    expect(res).toEqual({ flushed: 1, failed: 1, conflicted: 0 });
+    expect(res).toEqual({ flushed: 1, failed: 1, conflicted: 0, rejected: 0 });
     expect(sender).toHaveBeenCalledTimes(2);
     expect(sender.mock.calls[0]?.[0]?.operation_id).toBe(ok.operation_id);
     expect(sender.mock.calls[1]?.[0]?.operation_id).toBe(transient.operation_id);
@@ -212,5 +213,146 @@ describe('@doc2u/sync-core telemetry & QA-06 recorder', () => {
     // Transient failure stays queued for retry (not lost!)
     expect(await queue.listPending(Date.now() + 60_000)).toHaveLength(1);
     expect(await queue.listPending(Date.now())).toHaveLength(0); // Respects backoff delay
+  });
+
+  // Browser without availableOutgoingBitrate (Firefox) on a healthy link
+  function runWithoutBwe(
+    start: 'TIER_1_VIDEO_AUDIO' | 'TIER_2_AUDIO_ONLY',
+    kbps: number,
+    packetsLostPerSample = 0,
+  ) {
+    const controller = new AdaptiveTierController(start);
+    let prev = null;
+    for (let i = 0; i <= 30; i += 1) {
+      prev = parseWebRtcStatsReports(
+        [
+          makeReport([
+            {
+              id: 'in',
+              type: 'inbound-rtp',
+              kind: 'audio',
+              packetsReceived: i * 100,
+              packetsLost: i * packetsLostPerSample,
+              bytesReceived: i * kbps * 250,
+            },
+            { id: 'p', type: 'candidate-pair', nominated: true, currentRoundTripTime: 0.05 },
+          ]),
+        ],
+        prev,
+        i * 2_000,
+        true,
+      );
+      controller.evaluate(prev);
+    }
+    return controller.tier;
+  }
+
+  it('keeps and restores video on a healthy link when the browser reports no bandwidth estimate', () => {
+    expect(runWithoutBwe('TIER_1_VIDEO_AUDIO', 160)).toBe('TIER_1_VIDEO_AUDIO');
+    expect(runWithoutBwe('TIER_2_AUDIO_ONLY', 40)).toBe('TIER_1_VIDEO_AUDIO');
+    // Loss still degrades the call without a bandwidth estimate
+    expect(runWithoutBwe('TIER_1_VIDEO_AUDIO', 160, 10)).toBe('TIER_2_AUDIO_ONLY');
+  });
+
+  it('reads the selected pair and ignores unused ones', () => {
+    const active = {
+      id: 'active',
+      type: 'candidate-pair',
+      nominated: true,
+      state: 'succeeded',
+      currentRoundTripTime: 0.05,
+      availableOutgoingBitrate: 900_000,
+      bytesSent: 5_000,
+    };
+    const unused = {
+      id: 'unused',
+      type: 'candidate-pair',
+      nominated: false,
+      state: 'succeeded',
+      currentRoundTripTime: 0.4,
+    };
+    expect(parseWebRtcStatsReports([makeReport([active, unused])], null, 0, true).rttMs).toBe(50);
+
+    // The receive-only connection's estimate must not replace the publisher's
+    const receiveOnly = { ...active, id: 'sub', availableOutgoingBitrate: 100_000, bytesSent: 10 };
+    const both = parseWebRtcStatsReports([makeReport([active, receiveOnly])], null, 0, true);
+    expect(both.availableBitrateKbps).toBe(900);
+  });
+
+  it('never counts missing audio as intelligible', () => {
+    const recorder = new Qa06MetricsRecorder();
+    let prev = null;
+    for (let i = 0; i < 5; i += 1) {
+      prev = parseWebRtcStatsReports([], prev, i * 2_000, true);
+      recorder.record(prev, 'TIER_2_AUDIO_ONLY', 'connected');
+    }
+    expect(recorder.getSummary().intelligibleAudioPercent).toBe(0);
+  });
+
+  it('keeps data and freeze totals across a disconnect and a counter restart', () => {
+    const recorder = new Qa06MetricsRecorder();
+    // MiB received per sample; null = disconnected. Counters restart after the reconnect.
+    const received = [0, 2, null, 0, 1, null];
+    let prev = null;
+    received.forEach((mib, i) => {
+      const report =
+        mib === null
+          ? []
+          : [
+              makeReport([
+                {
+                  id: 'v',
+                  type: 'inbound-rtp',
+                  kind: 'video',
+                  packetsReceived: mib * 1_000,
+                  bytesReceived: mib * 1024 * 1024,
+                  totalFreezesDuration: mib,
+                },
+              ]),
+            ];
+      prev = parseWebRtcStatsReports(report, prev, i * 12_000, mib !== null);
+      recorder.record(prev, 'TIER_1_VIDEO_AUDIO', 'x');
+    });
+    const summary = recorder.getSummary(); // 3 MiB and 3 s frozen in 60 s
+    expect(summary.dataPerMinuteMB).toBe(3);
+    expect(summary.freezeRatio).toBe(0.05);
+  });
+
+  it('sends each record once when flushes overlap', async () => {
+    const queue = new InMemoryOutboxQueue();
+    for (let i = 0; i < 3; i += 1) {
+      await queue.enqueue({
+        resource_type: 'CONSULTATION_MESSAGE_CREATE',
+        resource_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        base_version: 0,
+        payload: { i },
+      });
+    }
+    const sender = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return { status: 'ACKNOWLEDGED' as const };
+    });
+    await Promise.all([flushOutboxQueue(queue, sender), flushOutboxQueue(queue, sender)]);
+    expect(sender).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops retrying what the server permanently refuses', async () => {
+    const statuses = [undefined, 0, 401, 429, 503, 400, 404, 413, 409, 412];
+    expect(statuses.map((s) => outboxResultForHttpStatus(s).status)).toEqual([
+      ...Array<string>(5).fill('RETRY'),
+      ...Array<string>(3).fill('REJECTED'),
+      ...Array<string>(2).fill('CONFLICT'),
+    ]);
+
+    const queue = new InMemoryOutboxQueue();
+    await queue.enqueue({
+      resource_type: 'CONSULTATION_MESSAGE_CREATE',
+      resource_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      base_version: 0,
+      payload: { body: 'too long' },
+    });
+    const res = await flushOutboxQueue(queue, async () => outboxResultForHttpStatus(400));
+    expect(res.rejected).toBe(1);
+    expect(await queue.listPending(Date.now() + 86_400_000)).toHaveLength(0);
   });
 });
