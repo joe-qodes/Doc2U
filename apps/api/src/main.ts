@@ -1,17 +1,15 @@
 import 'reflect-metadata';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
-import { WsAdapter } from '@nestjs/platform-ws';
+import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
-import { ApiExceptionFilter } from './common/http-exception.filter';
+import { configureApp } from './configure-app';
 
 async function bootstrap() {
   // rawBody: true is required for LiveKit webhook HMAC/JWT verification (Build Plan p. 12)
-  const app = await NestFactory.create(AppModule, { rawBody: true });
+  const app = await NestFactory.create<NestExpressApplication>(AppModule, { rawBody: true });
 
-  app.setGlobalPrefix('api/v1');
-  app.useWebSocketAdapter(new WsAdapter(app));
-  app.useGlobalFilters(new ApiExceptionFilter());
+  configureApp(app);
 
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(',') ?? true,

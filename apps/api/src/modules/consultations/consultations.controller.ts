@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   Headers,
+  Inject,
   Param,
   Post,
   Req,
@@ -19,7 +20,10 @@ import { ConsultationsService } from './consultations.service';
 
 @Controller()
 export class ConsultationsController {
-  constructor(private readonly consultationsService: ConsultationsService) {}
+  // Explicit token: tsx and Vitest do not emit the type metadata Nest would otherwise read.
+  constructor(
+    @Inject(ConsultationsService) private readonly consultationsService: ConsultationsService,
+  ) {}
 
   @Post('consultations')
   @UseGuards(DevAuthGuard)
