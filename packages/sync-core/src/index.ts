@@ -1,37 +1,7 @@
-import {
-  DEFAULT_TIER_POLICY,
-  type ConsultationTier,
-  type SyncOperationRequest,
-} from '@doc2u/contracts';
+import { DEFAULT_TIER_POLICY, type ConsultationTier } from '@doc2u/contracts';
 
-// ============================================================================
-// Outbox & Backoff Primitives (Shared by Jonathan's sync & Alfred's Tier 3 fallback)
-// ============================================================================
-
-export type OutboxItemStatus = 'PENDING' | 'IN_FLIGHT' | 'ACKNOWLEDGED' | 'CONFLICT' | 'REJECTED';
-
-export interface OutboxRecord {
-  operation_id: string;
-  resource_type: SyncOperationRequest['resource_type'];
-  resource_id: string;
-  base_version: number;
-  payload: Record<string, unknown>;
-  status: OutboxItemStatus;
-  attempts: number;
-  created_at_ms: number;
-  next_retry_at_ms: number;
-}
-
-export function computeBackoffWithJitterMs(
-  attempt: number,
-  baseMs = 1_000,
-  maxMs = 60_000,
-  random = Math.random,
-): number {
-  const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
-  const jitter = exp * 0.25 * random();
-  return Math.round(exp + jitter);
-}
+export * from './outbox';
+export * from './sync-engine';
 
 // ============================================================================
 // Adaptive Consultation Tier State Machine (Alfred's QA-06 Hysteresis Policy)
