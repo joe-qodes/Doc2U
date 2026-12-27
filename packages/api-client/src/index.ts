@@ -3,12 +3,20 @@ import {
   ConsultationSchema,
   ErrorEnvelopeSchema,
   JoinTokenResponseSchema,
+  NoteSchema,
+  SyncBatchResponseSchema,
+  SyncChangesResponseSchema,
   type Consultation,
   type ConsultationMessage,
   type CreateConsultationMessageRequest,
   type CreateConsultationRequest,
   type ErrorEnvelope,
   type JoinTokenResponse,
+  type Note,
+  type SyncBatchRequest,
+  type SyncBatchResponse,
+  type SyncChangesResponse,
+  type UpdateNoteRequest,
 } from '@doc2u/contracts';
 import { z } from 'zod';
 
@@ -38,7 +46,8 @@ export class Doc2UApiClient {
   constructor(config: ApiClientConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, '');
     this.getAuthHeaders = config.getAuthHeaders ?? (() => ({}));
-    this.fetchImpl = config.fetchImpl ?? fetch;
+    // Browsers throw "Illegal invocation" when fetch is called as a method of another object.
+    this.fetchImpl = config.fetchImpl ?? ((input, init) => fetch(input, init));
   }
 
   private async request<T>(
@@ -126,5 +135,32 @@ export class Doc2UApiClient {
       idempotencyKey: input.client_message_id,
       schema: ConsultationMessageSchema,
     });
+  }
+
+  getNote(noteId: string): Promise<Note> {
+    return this.request(`/notes/${encodeURIComponent(noteId)}`, { schema: NoteSchema });
+  }
+
+  /** Rejects with a 412 ApiError when `version` is no longer the current one. */
+  updateNote(noteId: string, version: number, input: UpdateNoteRequest): Promise<Note> {
+    return this.request(`/notes/${encodeURIComponent(noteId)}`, {
+      method: 'PATCH',
+      body: input,
+      ifMatch: `"${version}"`,
+      schema: NoteSchema,
+    });
+  }
+
+  submitSyncOperations(batch: SyncBatchRequest): Promise<SyncBatchResponse> {
+    return this.request('/sync/operations', {
+      method: 'POST',
+      body: batch,
+      schema: SyncBatchResponseSchema,
+    });
+  }
+
+  getSyncChanges(cursor: string | null): Promise<SyncChangesResponse> {
+    const query = cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`;
+    return this.request(`/sync/changes${query}`, { schema: SyncChangesResponseSchema });
   }
 }
