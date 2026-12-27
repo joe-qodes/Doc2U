@@ -26,9 +26,10 @@ export function computeBackoffWithJitterMs(
   maxMs = 60_000,
   random = Math.random,
 ): number {
+  const clampedRandom = Math.min(1, Math.max(0, random()));
   const exp = Math.min(maxMs, baseMs * 2 ** Math.max(0, attempt));
-  const jitter = exp * 0.25 * random();
-  return Math.round(exp + jitter);
+  const jitter = exp * 0.25 * clampedRandom;
+  return Math.min(maxMs, Math.round(exp + jitter));
 }
 
 /** Once sent, an operation may already be applied on the server even if no reply arrived. */

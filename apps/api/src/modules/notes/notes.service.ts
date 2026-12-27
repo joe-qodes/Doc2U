@@ -112,7 +112,7 @@ export class NotesService {
   ): Promise<SaveDraftResult> {
     if (command.baseVersion !== 0 || command.consultationId === undefined) throw noteNotFound();
     // Throws the non-disclosing 404 when the consultation belongs to another hospital.
-    this.consultations.getConsultationForActor(actor, command.consultationId);
+    await this.consultations.getConsultationForActor(actor, command.consultationId);
 
     const note: Note = {
       id: command.noteId,

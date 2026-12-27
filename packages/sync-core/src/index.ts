@@ -1,6 +1,7 @@
 import { DEFAULT_TIER_POLICY, type ConsultationTier } from '@doc2u/contracts';
 
 export * from './outbox';
+export * from './outbox-queue';
 export * from './sync-engine';
 
 // ============================================================================
@@ -33,11 +34,25 @@ export class AdaptiveTierController {
     return this.currentTier;
   }
 
-  setManualAudioOnly(enabled: boolean): ConsultationTier {
+  get isManualAudioOnly(): boolean {
+    return this.manualAudioOnly;
+  }
+
+  /**
+   * Synchronizes explicit user-initiated tier toggles (e.g., user clicks
+   * "Enable Video" vs "Audio-Only"). When manualAudioOnly is turned OFF
+   * to enter video mode, currentTier updates to TIER_1_VIDEO_AUDIO so
+   * subsequent bad network samples can properly degrade back to audio-only.
+   */
+  setManualAudioOnly(enabled: boolean, promoteToVideoWhenDisabled = false): ConsultationTier {
     this.manualAudioOnly = enabled;
+    this.goodSinceMs = null;
+    this.consecutiveBadSamples = 0;
+
     if (enabled && this.currentTier === 'TIER_1_VIDEO_AUDIO') {
       this.currentTier = 'TIER_2_AUDIO_ONLY';
-      this.goodSinceMs = null;
+    } else if (!enabled && promoteToVideoWhenDisabled && this.currentTier === 'TIER_2_AUDIO_ONLY') {
+      this.currentTier = 'TIER_1_VIDEO_AUDIO';
     }
     return this.currentTier;
   }
@@ -65,7 +80,7 @@ export class AdaptiveTierController {
       // Audio-first recovery
       this.currentTier = 'TIER_2_AUDIO_ONLY';
       this.consecutiveBadSamples = 0;
-      this.goodSinceMs = sample.timestampMs;
+      this.goodSinceMs = this.manualAudioOnly ? null : sample.timestampMs;
       return { tier: this.currentTier, changed: true };
     }
 
@@ -86,16 +101,18 @@ export class AdaptiveTierController {
       }
     } else {
       this.consecutiveBadSamples = 0;
-      if (this.goodSinceMs === null) {
-        this.goodSinceMs = sample.timestampMs;
-      }
-
-      if (
-        !this.manualAudioOnly &&
-        this.currentTier === 'TIER_2_AUDIO_ONLY' &&
-        sample.timestampMs - this.goodSinceMs >= this.policy.upgradeStableDurationMs
-      ) {
-        this.currentTier = 'TIER_1_VIDEO_AUDIO';
+      if (!this.manualAudioOnly) {
+        if (this.goodSinceMs === null) {
+          this.goodSinceMs = sample.timestampMs;
+        }
+        if (
+          this.currentTier === 'TIER_2_AUDIO_ONLY' &&
+          sample.timestampMs - this.goodSinceMs >= this.policy.upgradeStableDurationMs
+        ) {
+          this.currentTier = 'TIER_1_VIDEO_AUDIO';
+        }
+      } else {
+        this.goodSinceMs = null;
       }
     }
 

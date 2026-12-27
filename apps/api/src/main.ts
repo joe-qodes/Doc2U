@@ -1,9 +1,18 @@
 import 'reflect-metadata';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { AppModule } from './app.module';
 import { configureApp } from './configure-app';
+
+for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
+  if (existsSync(candidate) && typeof process.loadEnvFile === 'function') {
+    process.loadEnvFile(candidate);
+    break;
+  }
+}
 
 async function bootstrap() {
   // rawBody: true is required for LiveKit webhook HMAC/JWT verification (Build Plan p. 12)

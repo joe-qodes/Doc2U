@@ -152,6 +152,13 @@ describe('POST /sync/operations', () => {
     expect((await getNote(author, noteId)).body).toMatchObject({ body: 'untouched', version: 1 });
   });
 
+  it('rejects a new note on a consultation in another hospital and saves nothing', async () => {
+    const noteId = randomUUID();
+    const [result] = await submit(outsider, upsert(noteId, 0, 'not mine'));
+    expect(result).toMatchObject({ outcome: 'REJECTED', code: 'NOT_FOUND' });
+    await getNote(outsider, noteId).expect(404);
+  });
+
   it('rejects unsupported operation types without failing the batch', async () => {
     const operation = {
       ...upsert(randomUUID(), 0, 'x'),
