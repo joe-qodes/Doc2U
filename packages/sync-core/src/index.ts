@@ -162,6 +162,7 @@ export class AdaptiveTierController {
   private goodSinceMs: number | null = null;
   private disconnectedSinceMs: number | null = null;
   private manualAudioOnly = false;
+  private forceLowResVideo = false;
 
   constructor(
     initialTier: ConsultationTier = 'TIER_2_AUDIO_ONLY',
@@ -178,6 +179,10 @@ export class AdaptiveTierController {
     return this.manualAudioOnly;
   }
 
+  get isForceLowResVideo(): boolean {
+    return this.forceLowResVideo;
+  }
+
   /**
    * Synchronizes explicit user-initiated tier toggles (e.g., user clicks
    * "Enable Video" vs "Audio-Only"). When manualAudioOnly is turned OFF
@@ -186,12 +191,31 @@ export class AdaptiveTierController {
    */
   setManualAudioOnly(enabled: boolean, promoteToVideoWhenDisabled = false): ConsultationTier {
     this.manualAudioOnly = enabled;
+    if (enabled) {
+      this.forceLowResVideo = false;
+    }
     this.goodSinceMs = null;
     this.consecutiveBadSamples = 0;
 
     if (enabled && this.currentTier === 'TIER_1_VIDEO_AUDIO') {
       this.currentTier = 'TIER_2_AUDIO_ONLY';
     } else if (!enabled && promoteToVideoWhenDisabled && this.currentTier === 'TIER_2_AUDIO_ONLY') {
+      this.currentTier = 'TIER_1_VIDEO_AUDIO';
+    }
+    return this.currentTier;
+  }
+
+  /**
+   * Clinical visual-check override for weak/rural 3G links: keeps lowest-layer
+   * video active even when normal adaptive policy would drop to audio-only,
+   * while still falling back to Tier 3 if media completely disconnects for 15s.
+   */
+  setForceLowResVideo(enabled: boolean): ConsultationTier {
+    this.forceLowResVideo = enabled;
+    this.goodSinceMs = null;
+    this.consecutiveBadSamples = 0;
+    if (enabled) {
+      this.manualAudioOnly = false;
       this.currentTier = 'TIER_1_VIDEO_AUDIO';
     }
     return this.currentTier;
@@ -208,7 +232,7 @@ export class AdaptiveTierController {
       }
       if (sample.timestampMs - this.disconnectedSinceMs >= this.policy.noMediaFallbackTimeoutMs) {
         this.currentTier = 'TIER_3_ASYNC_MESSAGING';
-      } else if (this.currentTier === 'TIER_1_VIDEO_AUDIO') {
+      } else if (!this.forceLowResVideo && this.currentTier === 'TIER_1_VIDEO_AUDIO') {
         this.currentTier = 'TIER_2_AUDIO_ONLY';
       }
       return { tier: this.currentTier, changed: this.currentTier !== previous };
@@ -217,11 +241,24 @@ export class AdaptiveTierController {
     // Media is connected again
     this.disconnectedSinceMs = null;
     if (this.currentTier === 'TIER_3_ASYNC_MESSAGING') {
+      if (this.forceLowResVideo) {
+        this.currentTier = 'TIER_1_VIDEO_AUDIO';
+        this.consecutiveBadSamples = 0;
+        this.goodSinceMs = null;
+        return { tier: this.currentTier, changed: true };
+      }
       // Audio-first recovery
       this.currentTier = 'TIER_2_AUDIO_ONLY';
       this.consecutiveBadSamples = 0;
       this.goodSinceMs = this.manualAudioOnly ? null : sample.timestampMs;
       return { tier: this.currentTier, changed: true };
+    }
+
+    if (this.forceLowResVideo) {
+      this.currentTier = 'TIER_1_VIDEO_AUDIO';
+      this.consecutiveBadSamples = 0;
+      this.goodSinceMs = null;
+      return { tier: this.currentTier, changed: this.currentTier !== previous };
     }
 
     const isBad =

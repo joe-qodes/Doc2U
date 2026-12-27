@@ -24,6 +24,7 @@ import {
   Room,
   RoomEvent,
   Track,
+  VideoPresets,
   VideoQuality,
   type LocalVideoTrack,
   type RemoteTrack,
@@ -62,6 +63,7 @@ export function App() {
   >('IDLE');
   const [tier, setTier] = useState<ConsultationTier>('TIER_2_AUDIO_ONLY');
   const [manualAudioOnly, setManualAudioOnly] = useState(true);
+  const [forceLowResVideo, setForceLowResVideo] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [remoteCount, setRemoteCount] = useState(0);
@@ -435,6 +437,11 @@ export function App() {
         videoCaptureDefaults: {
           resolution: { width: 640, height: 360, frameRate: 15 },
         },
+        publishDefaults: {
+          simulcast: true,
+          videoSimulcastLayers: [VideoPresets.h90, VideoPresets.h180],
+          videoEncoding: { maxBitrate: 350_000, maxFramerate: 15 },
+        },
       });
       roomRef.current = room;
 
@@ -511,6 +518,9 @@ export function App() {
   async function handleToggleAudioOnly() {
     const nextAudioOnly = !manualAudioOnly;
     setManualAudioOnly(nextAudioOnly);
+    if (nextAudioOnly) {
+      setForceLowResVideo(false);
+    }
     const nextTier = tierControllerRef.current.setManualAudioOnly(nextAudioOnly, true);
     lastTierRef.current = nextTier;
     setTier(nextTier);
@@ -521,6 +531,29 @@ export function App() {
     if (nextTier !== 'TIER_3_ASYNC_MESSAGING') {
       sendTierSignal(consultationId.trim(), nextTier);
     }
+  }
+
+  async function handleToggleForceLowResVideo() {
+    const nextForce = !forceLowResVideo;
+    setForceLowResVideo(nextForce);
+    if (nextForce) {
+      setManualAudioOnly(false);
+    }
+    const nextTier = tierControllerRef.current.setForceLowResVideo(nextForce);
+    lastTierRef.current = nextTier;
+    setTier(nextTier);
+
+    if (roomRef.current) {
+      await applyTierToMedia(roomRef.current, nextTier, true);
+    }
+    if (nextTier !== 'TIER_3_ASYNC_MESSAGING') {
+      sendTierSignal(consultationId.trim(), nextTier);
+    }
+    setStatusLog(
+      nextForce
+        ? 'Low-Res Video Check enabled — holding lowest simulcast layer (90–160 kbps) on weak 3G.'
+        : 'Low-Res Video Check disabled — returned to automatic adaptive tiers.',
+    );
   }
 
   async function leaveCallForTier3(reason: string) {
@@ -697,6 +730,13 @@ export function App() {
           </button>
           <button type="button" onClick={() => void handleToggleAudioOnly()}>
             {manualAudioOnly ? 'Enable Video (Tier 1)' : 'Audio-Only (Tier 2)'}
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleToggleForceLowResVideo()}
+            disabled={callState !== 'CONNECTED'}
+          >
+            {forceLowResVideo ? 'Exit Low-Res Video Check' : 'Low-Res Video Check'}
           </button>
           <button
             type="button"

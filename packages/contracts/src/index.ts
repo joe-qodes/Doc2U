@@ -178,7 +178,7 @@ export const DEFAULT_TIER_POLICY = {
   degradeConsecutiveBadSamples: 3,
   maxPacketLossPercent: 4,
   maxRttMs: 250,
-  minAvailableBitrateKbps: 200,
+  minAvailableBitrateKbps: 160,
   upgradeStableDurationMs: 20_000,
   noMediaFallbackTimeoutMs: 15_000,
 } as const;

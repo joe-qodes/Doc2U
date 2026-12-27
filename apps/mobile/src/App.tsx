@@ -30,7 +30,14 @@ import {
   VideoTrack,
 } from '@livekit/react-native';
 import { StatusBar } from 'expo-status-bar';
-import { ConnectionState, RemoteTrackPublication, RoomEvent, Track, VideoQuality } from 'livekit-client';
+import {
+  ConnectionState,
+  RemoteTrackPublication,
+  RoomEvent,
+  Track,
+  VideoPresets,
+  VideoQuality,
+} from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
@@ -227,6 +234,7 @@ export function App() {
   >('IDLE');
   const [tier, setTier] = useState<ConsultationTier>('TIER_2_AUDIO_ONLY');
   const [manualAudioOnly, setManualAudioOnly] = useState(true);
+  const [forceLowResVideo, setForceLowResVideo] = useState(false);
   const [micMuted, setMicMuted] = useState(false);
   const [readyCount, setReadyCount] = useState(0);
   const [pendingOutboxCount, setPendingOutboxCount] = useState(0);
@@ -485,9 +493,28 @@ export function App() {
   function handleToggleAudioOnly() {
     const nextAudioOnly = !manualAudioOnly;
     setManualAudioOnly(nextAudioOnly);
+    if (nextAudioOnly) {
+      setForceLowResVideo(false);
+    }
     const nextTier = tierControllerRef.current.setManualAudioOnly(nextAudioOnly, true);
     setTier(nextTier);
     if (nextTier !== 'TIER_3_ASYNC_MESSAGING') sendTierSignal(nextTier);
+  }
+
+  function handleToggleForceLowResVideo() {
+    const nextForce = !forceLowResVideo;
+    setForceLowResVideo(nextForce);
+    if (nextForce) {
+      setManualAudioOnly(false);
+    }
+    const nextTier = tierControllerRef.current.setForceLowResVideo(nextForce);
+    setTier(nextTier);
+    if (nextTier !== 'TIER_3_ASYNC_MESSAGING') sendTierSignal(nextTier);
+    setStatusMessage(
+      nextForce
+        ? 'Low-Res Video Check enabled — holding lowest simulcast layer on weak 3G.'
+        : 'Returned to automatic adaptive tiers.',
+    );
   }
 
   async function handleLeave() {
@@ -566,6 +593,11 @@ export function App() {
             onPress={handleToggleAudioOnly}
           />
           <Button
+            title={forceLowResVideo ? 'Exit Low-Res Video Check' : 'Low-Res Video Check'}
+            onPress={handleToggleForceLowResVideo}
+            disabled={callState !== 'CONNECTED'}
+          />
+          <Button
             title={micMuted ? 'Unmute Mic' : 'Mute Mic'}
             onPress={() => setMicMuted((m) => !m)}
             disabled={callState !== 'CONNECTED'}
@@ -580,7 +612,18 @@ export function App() {
             connect={true}
             audio={true}
             video={!manualAudioOnly}
-            options={{ adaptiveStream: false, dynacast: true }}
+            options={{
+              adaptiveStream: false,
+              dynacast: true,
+              videoCaptureDefaults: {
+                resolution: { width: 640, height: 360, frameRate: 15 },
+              },
+              publishDefaults: {
+                simulcast: true,
+                videoSimulcastLayers: [VideoPresets.h90, VideoPresets.h180],
+                videoEncoding: { maxBitrate: 350_000, maxFramerate: 15 },
+              },
+            }}
             onConnected={() => {
               setCallState('CONNECTED');
               setStatusMessage(
