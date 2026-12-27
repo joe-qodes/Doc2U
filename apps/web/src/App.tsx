@@ -1,4 +1,4 @@
-import { Doc2UApiClient } from '@doc2u/api-client';
+import { ApiError, Doc2UApiClient } from '@doc2u/api-client';
 import {
   DEFAULT_TIER_POLICY,
   SEED_IDS,
@@ -9,8 +9,10 @@ import {
 } from '@doc2u/contracts';
 import {
   AdaptiveTierController,
+  computeBackoffWithJitterMs,
   flushOutboxQueue,
   InMemoryOutboxQueue,
+  outboxResultForHttpStatus,
   parseWebRtcStatsReports,
   Qa06MetricsRecorder,
   type ParsedRtcSnapshot,
@@ -76,6 +78,8 @@ export function App() {
 
   const roomRef = useRef<Room | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const wsRetryRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const wsAttemptRef = useRef(0);
   const statsTimerRef = useRef<number | null>(null);
   const prevSnapshotRef = useRef<ParsedRtcSnapshot | null>(null);
   const lastTierRef = useRef<ConsultationTier>('TIER_2_AUDIO_ONLY');
@@ -135,20 +139,25 @@ export function App() {
           body,
         });
         return { status: 'ACKNOWLEDGED' };
-      } catch {
-        return { status: 'RETRY' };
+      } catch (err) {
+        return outboxResultForHttpStatus(err instanceof ApiError ? err.status : undefined);
       }
     });
 
     const remaining = (await outboxRef.current.listPending(Date.now() + 86_400_000)).length;
     setPendingOutboxCount(remaining);
 
+    if (result.rejected > 0) {
+      setStatusLog(`${result.rejected} message(s) were refused by the server and not sent.`);
+    }
     if (result.flushed > 0 && activeConsultationIdRef.current) {
       await refreshMessages(activeConsultationIdRef.current);
       setStatusLog(`Flushed ${result.flushed} queued message(s) after reconnection.`);
     }
   }, [api, refreshMessages]);
 
+  // Tiers 1 and 2 are per device. Tier 3 ends the call for both sides, so only an explicit
+  // user choice may send it, never the automatic fallback.
   const sendTierSignal = useCallback((targetConsultationId: string, nextTier: ConsultationTier) => {
     if (wsRef.current?.readyState === WebSocket.OPEN && targetConsultationId) {
       wsRef.current.send(
@@ -228,13 +237,15 @@ export function App() {
             if (decision.changed) {
               lastTierRef.current = decision.tier;
               setTier(decision.tier);
-              sendTierSignal(targetConsultationId, decision.tier);
+              if (decision.tier !== 'TIER_3_ASYNC_MESSAGING') {
+                sendTierSignal(targetConsultationId, decision.tier);
+              }
 
               if (decision.tier === 'TIER_2_AUDIO_ONLY') {
                 await applyTierToMedia(room, 'TIER_2_AUDIO_ONLY');
                 setStatusLog(
                   previousTier === 'TIER_1_VIDEO_AUDIO'
-                    ? `Weak link detected (${snapshot.packetLossPercent}% loss, ${snapshot.rttMs} ms RTT, ${snapshot.availableBitrateKbps} kbps) — auto-switched to Audio-Only to protect voice.`
+                    ? `Weak link detected (${snapshot.packetLossPercent}% loss, ${snapshot.rttMs} ms RTT, ${snapshot.availableBitrateKbps ?? 'unknown'} kbps) — auto-switched to Audio-Only to protect voice.`
                     : 'Media recovered — resumed Audio-Only first.',
                 );
               } else if (decision.tier === 'TIER_1_VIDEO_AUDIO') {
@@ -284,7 +295,9 @@ export function App() {
     return () => {
       stopStatsPolling();
       void roomRef.current?.disconnect();
+      clearTimeout(wsRetryRef.current);
       wsRef.current?.close();
+      wsRef.current = null;
     };
   }, [stopStatsPolling]);
 
@@ -308,12 +321,14 @@ export function App() {
   }
 
   function connectWaitingRoom(targetConsultationId: string) {
+    clearTimeout(wsRetryRef.current);
     wsRef.current?.close();
     const ws = new WebSocket(buildWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {
       if (wsRef.current !== ws) return;
+      wsAttemptRef.current = 0;
       ws.send(
         JSON.stringify({
           type: 'consultation.subscribe',
@@ -331,6 +346,16 @@ export function App() {
       );
     };
 
+    ws.onclose = (event) => {
+      // Ignore sockets we replaced or closed ourselves, and rejected logins (1008)
+      if (wsRef.current !== ws || event.code === 1008) return;
+      const delayMs = computeBackoffWithJitterMs(wsAttemptRef.current, 1_000, 30_000);
+      wsAttemptRef.current += 1;
+      wsRetryRef.current = setTimeout(() => {
+        if (wsRef.current === ws) connectWaitingRoom(targetConsultationId);
+      }, delayMs);
+    };
+
     ws.onmessage = (event) => {
       if (wsRef.current !== ws) return;
       let parsed: ServerWsEvent;
@@ -342,8 +367,10 @@ export function App() {
       if (parsed.type === 'consultation.state') {
         setReadyCount(parsed.ready_participant_count);
       } else if (parsed.type === 'consultation.tier') {
-        lastTierRef.current = parsed.tier;
-        setTier(parsed.tier);
+        // A peer's video/audio choice must never change this device's media
+        if (parsed.tier === 'TIER_3_ASYNC_MESSAGING') {
+          void leaveCallForTier3('Peer switched session to Tier 3 asynchronous messaging.');
+        }
       } else if (parsed.type === 'message.delivered') {
         void refreshMessages(targetConsultationId);
       } else if (parsed.type === 'error') {
@@ -458,6 +485,7 @@ export function App() {
       await room.localParticipant.setCameraEnabled(!manualAudioOnly);
       attachLocalVideoPreview(room, !manualAudioOnly);
 
+      tierControllerRef.current = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
       const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
       lastTierRef.current = activeTier;
       setTier(activeTier);
@@ -490,17 +518,24 @@ export function App() {
     if (roomRef.current) {
       await applyTierToMedia(roomRef.current, nextTier);
     }
-    sendTierSignal(consultationId.trim(), nextTier);
+    if (nextTier !== 'TIER_3_ASYNC_MESSAGING') {
+      sendTierSignal(consultationId.trim(), nextTier);
+    }
   }
 
-  async function handleSwitchToTier3Fallback() {
+  async function leaveCallForTier3(reason: string) {
     stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
     lastTierRef.current = 'TIER_3_ASYNC_MESSAGING';
     setTier('TIER_3_ASYNC_MESSAGING');
+    setRemoteCount(0);
     setCallState('WAITING');
-    setStatusLog('Switched to Tier 3 asynchronous store-and-forward messaging.');
+    setStatusLog(reason);
+  }
+
+  async function handleSwitchToTier3Fallback() {
+    await leaveCallForTier3('Switched to Tier 3 asynchronous store-and-forward messaging.');
     sendTierSignal(consultationId.trim(), 'TIER_3_ASYNC_MESSAGING');
   }
 
@@ -748,7 +783,7 @@ export function App() {
             <div>
               <strong>Loss:</strong> {latestSnapshot.packetLossPercent}% | <strong>RTT:</strong>{' '}
               {latestSnapshot.rttMs} ms | <strong>Avail. Bitrate:</strong>{' '}
-              {latestSnapshot.availableBitrateKbps} kbps | <strong>Jitter:</strong>{' '}
+              {latestSnapshot.availableBitrateKbps ?? 'n/a'} kbps | <strong>Jitter:</strong>{' '}
               {latestSnapshot.jitterMs} ms
             </div>
             {qaSummary && (
@@ -805,6 +840,7 @@ export function App() {
           <input
             value={draftMessage}
             onChange={(e) => setDraftMessage(e.target.value)}
+            maxLength={2000}
             placeholder="Type message (works during call or Tier 3 fallback)..."
             style={{ flex: 1, padding: 8 }}
             disabled={!consultationId.trim()}
