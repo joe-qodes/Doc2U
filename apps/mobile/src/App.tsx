@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 import { Room, RoomEvent } from 'livekit-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button, SafeAreaView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { getLocalDatabase } from './storage/local-database';
 
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://192.168.1.100:3000/api/v1';
@@ -15,6 +16,8 @@ export function App() {
   const [tier, setTier] = useState<ConsultationTier>('TIER_2_AUDIO_ONLY');
   const [manualAudioOnly, setManualAudioOnly] = useState(true);
   const [statusMessage, setStatusMessage] = useState('Paste Consultation UUID from Web to join.');
+
+  const [storageStatus, setStorageStatus] = useState('Opening encrypted storage…');
 
   const roomRef = useRef<Room | null>(null);
 
@@ -36,6 +39,14 @@ export function App() {
       void roomRef.current?.disconnect();
       void AudioSession.stopAudioSession();
     };
+  }, []);
+
+  useEffect(() => {
+    getLocalDatabase().then(
+      () => setStorageStatus('Encrypted storage ready'),
+      (err: unknown) =>
+        setStorageStatus(err instanceof Error ? err.message : 'Encrypted storage unavailable'),
+    );
   }, []);
 
   async function handleJoin() {
@@ -93,6 +104,7 @@ export function App() {
       <Text style={styles.meta}>
         State: {callState} | Tier: {tier}
       </Text>
+      <Text style={styles.meta}>{storageStatus}</Text>
       <Text style={styles.status}>{statusMessage}</Text>
 
       <TextInput
