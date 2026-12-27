@@ -23,6 +23,11 @@ export default defineConfig({
       },
     }),
   ],
+  // Workspace packages are built as CommonJS. Vite skips linked packages when pre-bundling, so
+  // without this the dev server cannot find their named exports and the page stays blank.
+  optimizeDeps: {
+    include: ['@doc2u/api-client', '@doc2u/contracts', '@doc2u/sync-core'],
+  },
   server: {
     port: 5173,
   },

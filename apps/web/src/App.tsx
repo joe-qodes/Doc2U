@@ -3,8 +3,10 @@ import type { ConsultationTier, ServerWsEvent } from '@doc2u/contracts';
 import { AdaptiveTierController } from '@doc2u/sync-core';
 import { Room, RoomEvent, Track, type RemoteTrack } from 'livekit-client';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { API_BASE_URL, devAuthHeaders } from './dev-session';
+import { NotesPanel } from './features/notes/NotesPanel';
+import { notesWorkspace } from './features/notes/compose';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3000/ws';
 
 export function App() {
@@ -28,11 +30,7 @@ export function App() {
     () =>
       new Doc2UApiClient({
         baseUrl: API_BASE_URL,
-        getAuthHeaders: () => ({
-          'x-dev-user-id': '11111111-1111-4111-8111-111111111111',
-          'x-dev-hospital-id': 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
-          'x-dev-role': 'CLINICIAN',
-        }),
+        getAuthHeaders: devAuthHeaders,
       }),
     [],
   );
@@ -235,6 +233,8 @@ export function App() {
           }}
         />
       </section>
+
+      <NotesPanel workspace={notesWorkspace} consultationId={consultationId} />
     </main>
   );
 }
