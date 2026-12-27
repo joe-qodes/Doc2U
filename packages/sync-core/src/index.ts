@@ -151,7 +151,8 @@ export interface NetworkStatsSample {
   timestampMs: number;
   packetLossPercent: number;
   rttMs: number;
-  availableBitrateKbps: number;
+  /** null when the browser gives no bandwidth estimate (Firefox): unknown, not slow. */
+  availableBitrateKbps: number | null;
   mediaConnected: boolean;
 }
 
@@ -226,7 +227,8 @@ export class AdaptiveTierController {
     const isBad =
       sample.packetLossPercent >= this.policy.maxPacketLossPercent ||
       sample.rttMs >= this.policy.maxRttMs ||
-      sample.availableBitrateKbps < this.policy.minAvailableBitrateKbps;
+      (sample.availableBitrateKbps !== null &&
+        sample.availableBitrateKbps < this.policy.minAvailableBitrateKbps);
 
     if (isBad) {
       this.consecutiveBadSamples += 1;

@@ -1,4 +1,4 @@
-import type { ConsultationTier } from '@doc2u/contracts';
+import { DEFAULT_TIER_POLICY, type ConsultationTier } from '@doc2u/contracts';
 import type { NetworkStatsSample, OutboxQueue, OutboxRecord } from './index';
 
 // ============================================================================
@@ -12,6 +12,7 @@ export interface RawWebRtcStatsEntry {
   mediaType?: string;
   state?: string;
   nominated?: boolean;
+  selectedCandidatePairId?: string;
   packetsReceived?: number;
   packetsLost?: number;
   packetsSent?: number;
@@ -42,7 +43,7 @@ export interface ParsedRtcSnapshot extends NetworkStatsSample {
   audioPacketsSent: number;
   freezeCount: number;
   totalFreezesDurationSec: number;
-  /** Heuristic indicator for QA-06: media connected, audio flowing, and loss < 10%. */
+  /** Heuristic indicator for QA-06: media connected, remote audio arriving, and loss < 10%. */
   audioIntelligibleEstimate: boolean;
 }
 
@@ -121,31 +122,39 @@ export function parseWebRtcStatsReports(
         fallbackFractionLost =
           fallbackFractionLost === null ? pct : Math.max(fallbackFractionLost, pct);
       }
-    } else if (entry.type === 'candidate-pair') {
-      const isSelected = entry.nominated === true || entry.state === 'succeeded';
-      if (isSelected) {
-        if (
-          typeof entry.currentRoundTripTime === 'number' &&
-          Number.isFinite(entry.currentRoundTripTime)
-        ) {
-          activePairRttSec = entry.currentRoundTripTime;
-        }
-        if (
-          typeof entry.availableOutgoingBitrate === 'number' &&
-          Number.isFinite(entry.availableOutgoingBitrate) &&
-          entry.availableOutgoingBitrate > 0
-        ) {
-          availableOutgoingBps = entry.availableOutgoingBitrate;
-        }
-        if (
-          typeof entry.availableIncomingBitrate === 'number' &&
-          Number.isFinite(entry.availableIncomingBitrate) &&
-          entry.availableIncomingBitrate > 0
-        ) {
-          availableIncomingBps = entry.availableIncomingBitrate;
-        }
-      }
     }
+  }
+
+  // Publisher and subscriber connections each have an active pair. RTT is the worse of the two;
+  // bandwidth comes from the pair that carries our outgoing media.
+  let mostBytesSent = -1;
+  for (const pair of activeCandidatePairs(uniqueEntries)) {
+    if (typeof pair.currentRoundTripTime === 'number' && Number.isFinite(pair.currentRoundTripTime)) {
+      activePairRttSec = Math.max(activePairRttSec ?? 0, pair.currentRoundTripTime);
+    }
+    const outgoing = finiteOrZero(pair.availableOutgoingBitrate);
+    const pairBytesSent = finiteOrZero(pair.bytesSent);
+    if (outgoing > 0 && pairBytesSent > mostBytesSent) {
+      availableOutgoingBps = outgoing;
+      mostBytesSent = pairBytesSent;
+    }
+    const incoming = finiteOrZero(pair.availableIncomingBitrate);
+    if (incoming > 0) availableIncomingBps = incoming;
+  }
+
+  if (!mediaConnected && prev) {
+    // No stats while disconnected: keep the running totals so they do not look like a reset to 0.
+    ({
+      bytesReceived,
+      bytesSent,
+      packetsReceived,
+      packetsSent,
+      packetsLost,
+      audioPacketsReceived,
+      audioPacketsSent,
+      freezeCount,
+      totalFreezesDurationSec,
+    } = prev);
   }
 
   // Delta-based packet loss so an old spike never traps the call in a degraded tier
@@ -166,27 +175,14 @@ export function parseWebRtcStatsReports(
   const rttSec = activePairRttSec ?? remoteInboundRttSec ?? 0;
   const rttMs = round2(Math.max(0, rttSec * 1000));
 
-  let availableBitrateKbps = 0;
-  if (availableOutgoingBps !== null) {
-    availableBitrateKbps = round2(availableOutgoingBps / 1000);
-  } else if (availableIncomingBps !== null) {
-    availableBitrateKbps = round2(availableIncomingBps / 1000);
-  } else if (prev && timestampMs > prev.timestampMs) {
-    const elapsedSec = (timestampMs - prev.timestampMs) / 1000;
-    const totalDeltaBytes =
-      Math.max(0, bytesReceived - prev.bytesReceived) + Math.max(0, bytesSent - prev.bytesSent);
-    availableBitrateKbps = round2(((totalDeltaBytes * 8) / elapsedSec) / 1000);
-  } else if (mediaConnected) {
-    // First connected sample with no BWE yet — avoid falsely treating startup as <200 kbps
-    availableBitrateKbps = 500;
-  }
+  // Never substitute current throughput here: a healthy audio call only uses ~40 kbps.
+  const availableBps = availableOutgoingBps ?? availableIncomingBps;
+  const availableBitrateKbps = availableBps === null ? null : round2(availableBps / 1000);
 
-  const audioFlowing = prev
-    ? audioPacketsReceived > prev.audioPacketsReceived || audioPacketsSent > prev.audioPacketsSent
-    : audioPacketsReceived > 0 || audioPacketsSent > 0;
-
-  const audioIntelligibleEstimate =
-    mediaConnected && (audioFlowing || packetLossPercent < 10) && packetLossPercent < 10;
+  // Intelligible means remote audio is arriving, so keep the remote mic on during QA-06 runs.
+  const audioArriving =
+    audioPacketsReceived > 0 && audioPacketsReceived !== (prev?.audioPacketsReceived ?? 0);
+  const audioIntelligibleEstimate = mediaConnected && audioArriving && packetLossPercent < 10;
 
   return {
     timestampMs,
@@ -219,7 +215,7 @@ export interface Qa06SampleRow {
   connectionState: string;
   packetLossPercent: number;
   rttMs: number;
-  availableBitrateKbps: number;
+  availableBitrateKbps: number | null;
   jitterMs: number;
   freezeCount: number;
   totalFreezesDurationSec: number;
@@ -236,7 +232,7 @@ export interface Qa06Summary {
   timePerTierMs: Record<ConsultationTier, number>;
   intelligibleAudioPercent: number;
   freezeRatio: number;
-  avgBitrateKbps: number;
+  avgBitrateKbps: number | null;
   dataPerMinuteMB: number;
   tierTransitions: number;
 }
@@ -274,9 +270,10 @@ export class Qa06MetricsRecorder {
 
     const isBadSample =
       !snapshot.mediaConnected ||
-      snapshot.packetLossPercent >= 4 ||
-      snapshot.rttMs >= 250 ||
-      snapshot.availableBitrateKbps < 200;
+      snapshot.packetLossPercent >= DEFAULT_TIER_POLICY.maxPacketLossPercent ||
+      snapshot.rttMs >= DEFAULT_TIER_POLICY.maxRttMs ||
+      (snapshot.availableBitrateKbps !== null &&
+        snapshot.availableBitrateKbps < DEFAULT_TIER_POLICY.minAvailableBitrateKbps);
 
     if (tier === 'TIER_1_VIDEO_AUDIO') {
       if (isBadSample) {
@@ -330,7 +327,7 @@ export class Qa06MetricsRecorder {
         timePerTierMs,
         intelligibleAudioPercent: 0,
         freezeRatio: 0,
-        avgBitrateKbps: 0,
+        avgBitrateKbps: null,
         dataPerMinuteMB: 0,
         tierTransitions: 0,
       };
@@ -338,16 +335,27 @@ export class Qa06MetricsRecorder {
 
     let intelligibleCount = 0;
     let bitrateSum = 0;
+    let bitrateSamples = 0;
+    let totalDeltaBytes = 0;
+    let deltaFreezeSec = 0;
 
     for (let i = 0; i < this.rows.length; i += 1) {
       const row = this.rows[i]!;
       if (row.audioIntelligibleEstimate) intelligibleCount += 1;
-      bitrateSum += row.availableBitrateKbps;
+      if (row.availableBitrateKbps !== null) {
+        bitrateSum += row.availableBitrateKbps;
+        bitrateSamples += 1;
+      }
 
       if (i > 0) {
         const prev = this.rows[i - 1]!;
         const dt = Math.max(0, row.timestampMs - prev.timestampMs);
         timePerTierMs[prev.tier] += dt;
+        // Summed step by step: counters restart when a reconnect creates new peer connections
+        totalDeltaBytes +=
+          Math.max(0, row.bytesReceived - prev.bytesReceived) +
+          Math.max(0, row.bytesSent - prev.bytesSent);
+        deltaFreezeSec += Math.max(0, row.totalFreezesDurationSec - prev.totalFreezesDurationSec);
       }
     }
 
@@ -356,13 +364,9 @@ export class Qa06MetricsRecorder {
     const totalDurationMs = Math.max(0, last.timestampMs - first.timestampMs);
     const totalDurationSec = totalDurationMs / 1000;
 
-    const totalDeltaBytes =
-      Math.max(0, last.bytesReceived - first.bytesReceived) +
-      Math.max(0, last.bytesSent - first.bytesSent);
     const dataPerMinuteMB =
       totalDurationSec > 0 ? round2((totalDeltaBytes / (1024 * 1024)) / (totalDurationSec / 60)) : 0;
 
-    const deltaFreezeSec = Math.max(0, last.totalFreezesDurationSec - first.totalFreezesDurationSec);
     const freezeRatio = totalDurationSec > 0 ? round2(deltaFreezeSec / totalDurationSec) : 0;
 
     return {
@@ -372,7 +376,7 @@ export class Qa06MetricsRecorder {
       timePerTierMs,
       intelligibleAudioPercent: round2((intelligibleCount / this.rows.length) * 100),
       freezeRatio,
-      avgBitrateKbps: round2(bitrateSum / this.rows.length),
+      avgBitrateKbps: bitrateSamples > 0 ? round2(bitrateSum / bitrateSamples) : null,
       dataPerMinuteMB,
       tierTransitions: this.tierTransitions,
     };
@@ -404,7 +408,7 @@ export class Qa06MetricsRecorder {
         csvCell(r.connectionState),
         r.packetLossPercent,
         r.rttMs,
-        r.availableBitrateKbps,
+        r.availableBitrateKbps ?? '',
         r.jitterMs,
         r.freezeCount,
         r.totalFreezesDurationSec,
@@ -438,15 +442,50 @@ export type OutboxSendResult =
   | { status: 'CONFLICT' }
   | { status: 'REJECTED' };
 
-export async function flushOutboxQueue(
+/** Maps a failed request to an outbox result. Pass undefined or 0 when there was no response. */
+export function outboxResultForHttpStatus(status: number | undefined): OutboxSendResult {
+  if (status === 409 || status === 412) return { status: 'CONFLICT' };
+  const isPermanent =
+    status !== undefined && status >= 400 && status < 500 && ![401, 408, 429].includes(status);
+  return { status: isPermanent ? 'REJECTED' : 'RETRY' };
+}
+
+export interface OutboxFlushSummary {
+  flushed: number;
+  /** Will be retried after a backoff. */
+  failed: number;
+  conflicted: number;
+  /** The server refused these for good. */
+  rejected: number;
+}
+
+const lastFlushByQueue = new WeakMap<OutboxQueue, Promise<unknown>>();
+
+/** Flushes of one queue run one after another, so overlapping triggers never send a record twice. */
+export function flushOutboxQueue(
   queue: OutboxQueue,
   sendOperation: (record: OutboxRecord) => Promise<OutboxSendResult>,
-  nowMs = Date.now(),
-): Promise<{ flushed: number; failed: number; conflicted: number }> {
+  nowMs?: number,
+): Promise<OutboxFlushSummary> {
+  const previous = lastFlushByQueue.get(queue) ?? Promise.resolve();
+  const run = previous.then(() => flushOnce(queue, sendOperation, nowMs ?? Date.now()));
+  lastFlushByQueue.set(
+    queue,
+    run.catch(() => undefined),
+  );
+  return run;
+}
+
+async function flushOnce(
+  queue: OutboxQueue,
+  sendOperation: (record: OutboxRecord) => Promise<OutboxSendResult>,
+  nowMs: number,
+): Promise<OutboxFlushSummary> {
   const pending = await queue.listPending(nowMs);
   let flushed = 0;
   let failed = 0;
   let conflicted = 0;
+  let rejected = 0;
 
   for (const record of pending) {
     await queue.markInFlight(record.operation_id);
@@ -460,7 +499,7 @@ export async function flushOutboxQueue(
         conflicted += 1;
       } else if (outcome.status === 'REJECTED') {
         await queue.markFailed(record.operation_id, 'REJECTED');
-        failed += 1;
+        rejected += 1;
       } else {
         await queue.markFailed(record.operation_id, 'PENDING');
         failed += 1;
@@ -471,7 +510,19 @@ export async function flushOutboxQueue(
     }
   }
 
-  return { flushed, failed, conflicted };
+  return { flushed, failed, conflicted, rejected };
+}
+
+function activeCandidatePairs(entries: Map<string, RawWebRtcStatsEntry>): RawWebRtcStatsEntry[] {
+  const all = [...entries.values()];
+  const selected = all
+    .filter((e) => e.type === 'transport')
+    .flatMap((e) => entries.get(e.selectedCandidatePairId ?? '') ?? []);
+  if (selected.length > 0) return selected;
+
+  const pairs = all.filter((e) => e.type === 'candidate-pair');
+  const nominated = pairs.filter((p) => p.nominated === true);
+  return nominated.length > 0 ? nominated : pairs.filter((p) => p.state === 'succeeded');
 }
 
 function finiteOrZero(value: number | undefined): number {
