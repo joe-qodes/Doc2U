@@ -28,6 +28,7 @@ import {
   VideoQuality,
   type LocalVideoTrack,
   type RemoteTrack,
+  type RemoteTrackPublication,
 } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
@@ -39,13 +40,13 @@ async function collectRoomStatsReports(room: Room): Promise<StatsReportLike[]> {
 
   for (const pub of room.localParticipant.trackPublications.values()) {
     if (pub.track) {
-      promises.push(pub.track.getRTCStatsReport());
+      promises.push(pub.track.getRTCStatsReport().catch(() => undefined));
     }
   }
   for (const participant of room.remoteParticipants.values()) {
     for (const pub of participant.trackPublications.values()) {
       if (pub.track) {
-        promises.push(pub.track.getRTCStatsReport());
+        promises.push(pub.track.getRTCStatsReport().catch(() => undefined));
       }
     }
   }
@@ -186,7 +187,11 @@ export function App() {
   const applyTierToMedia = useCallback(
     async (room: Room, nextTier: ConsultationTier, isRecoveryToVideo = false) => {
       const enableVideo = nextTier === 'TIER_1_VIDEO_AUDIO';
-      await room.localParticipant.setCameraEnabled(enableVideo);
+      try {
+        await room.localParticipant.setCameraEnabled(enableVideo);
+      } catch {
+        // Ignore transient camera toggle failures while room is reconnecting or closing
+      }
       attachLocalVideoPreview(room, enableVideo);
 
       for (const participant of room.remoteParticipants.values()) {
@@ -260,6 +265,8 @@ export function App() {
                 );
               }
             }
+          } catch {
+            // Ignore transient stats errors while room is reconnecting or disconnecting
           } finally {
             inFlight = false;
           }
@@ -385,8 +392,14 @@ export function App() {
     try {
       const created = await api.createConsultation({ appointment_id: appointmentId.trim() });
       setConsultationId(created.id);
-      lastTierRef.current = created.current_tier;
-      setTier(created.current_tier);
+      const localTier: ConsultationTier =
+        created.current_tier === 'TIER_3_ASYNC_MESSAGING'
+          ? 'TIER_3_ASYNC_MESSAGING'
+          : manualAudioOnly
+            ? 'TIER_2_AUDIO_ONLY'
+            : 'TIER_1_VIDEO_AUDIO';
+      lastTierRef.current = localTier;
+      setTier(localTier);
       setStatusLog(`Consultation ready (ID: ${created.id}). Waiting room joined.`);
       connectWaitingRoom(created.id);
       await refreshMessages(created.id);
@@ -403,8 +416,14 @@ export function App() {
     }
     try {
       const found = await api.getConsultation(trimmed);
-      lastTierRef.current = found.current_tier;
-      setTier(found.current_tier);
+      const localTier: ConsultationTier =
+        found.current_tier === 'TIER_3_ASYNC_MESSAGING'
+          ? 'TIER_3_ASYNC_MESSAGING'
+          : manualAudioOnly
+            ? 'TIER_2_AUDIO_ONLY'
+            : 'TIER_1_VIDEO_AUDIO';
+      lastTierRef.current = localTier;
+      setTier(localTier);
       connectWaitingRoom(trimmed);
       await refreshMessages(trimmed);
       setStatusLog(`Joined waiting room for consultation ${trimmed.slice(0, 8)}...`);
@@ -452,14 +471,24 @@ export function App() {
       room.on(RoomEvent.ParticipantConnected, syncParticipantCount);
       room.on(RoomEvent.ParticipantDisconnected, syncParticipantCount);
 
-      room.on(RoomEvent.TrackSubscribed, (track: RemoteTrack) => {
-        if (track.kind === Track.Kind.Audio && remoteAudioRef.current) {
-          track.attach(remoteAudioRef.current);
-        }
-        if (track.kind === Track.Kind.Video && remoteVideoRef.current) {
-          track.attach(remoteVideoRef.current);
-        }
-      });
+      room.on(
+        RoomEvent.TrackSubscribed,
+        (track: RemoteTrack, publication: RemoteTrackPublication) => {
+          if (track.kind === Track.Kind.Audio && remoteAudioRef.current) {
+            track.attach(remoteAudioRef.current);
+          }
+          if (track.kind === Track.Kind.Video) {
+            const enableVideo = lastTierRef.current === 'TIER_1_VIDEO_AUDIO';
+            publication.setEnabled(enableVideo);
+            if (enableVideo && tierControllerRef.current.isForceLowResVideo) {
+              publication.setVideoQuality(VideoQuality.LOW);
+            }
+            if (remoteVideoRef.current) {
+              track.attach(remoteVideoRef.current);
+            }
+          }
+        },
+      );
 
       room.on(RoomEvent.TrackUnsubscribed, (track: RemoteTrack) => {
         track.detach();
@@ -473,6 +502,11 @@ export function App() {
       room.on(RoomEvent.Reconnected, () => {
         setCallState('CONNECTED');
         setStatusLog('Reconnected automatically! Audio-first link restored.');
+        void applyTierToMedia(
+          room,
+          lastTierRef.current,
+          tierControllerRef.current.isForceLowResVideo,
+        );
         void flushPendingMessages();
       });
 

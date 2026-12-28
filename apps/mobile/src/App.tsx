@@ -81,16 +81,15 @@ function ActiveRoomMediaView({
   const videoEnabled = tier === 'TIER_1_VIDEO_AUDIO' && !manualAudioOnly;
 
   useEffect(() => {
-    void localParticipant.setMicrophoneEnabled(!micMuted);
+    void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
   }, [localParticipant, micMuted]);
 
   useEffect(() => {
-    void localParticipant.setCameraEnabled(videoEnabled);
+    void localParticipant.setCameraEnabled(videoEnabled).catch(() => undefined);
   }, [localParticipant, videoEnabled]);
 
-  // Explicitly pause/resume incoming remote video streams on the SFU when tier changes
-  useEffect(() => {
-    for (const participant of remoteParticipants) {
+  const syncRemoteVideoPublications = useCallback(() => {
+    for (const participant of room.remoteParticipants.values()) {
       for (const pub of participant.videoTrackPublications.values()) {
         if (pub instanceof RemoteTrackPublication) {
           pub.setSubscribed(true);
@@ -101,19 +100,41 @@ function ActiveRoomMediaView({
         }
       }
     }
-  }, [remoteParticipants, videoEnabled, tracks.length]);
+  }, [room, videoEnabled]);
 
-  // Track LiveKit automatic reconnection lifecycle cleanly
+  // Explicitly pause/resume incoming remote video streams on the SFU when tier or remote tracks change
+  useEffect(() => {
+    syncRemoteVideoPublications();
+  }, [remoteParticipants, tracks.length, syncRemoteVideoPublications]);
+
+  // Track LiveKit automatic reconnection and late remote track subscriptions cleanly
   useEffect(() => {
     const onReconnecting = () => onConnectionStateChange('RECONNECTING');
-    const onReconnected = () => onConnectionStateChange('CONNECTED');
+    const onReconnected = () => {
+      onConnectionStateChange('CONNECTED');
+      void localParticipant.setMicrophoneEnabled(!micMuted).catch(() => undefined);
+      void localParticipant.setCameraEnabled(videoEnabled).catch(() => undefined);
+      syncRemoteVideoPublications();
+    };
+    const onTrackSubscribed = () => {
+      syncRemoteVideoPublications();
+    };
     room.on(RoomEvent.Reconnecting, onReconnecting);
     room.on(RoomEvent.Reconnected, onReconnected);
+    room.on(RoomEvent.TrackSubscribed, onTrackSubscribed);
     return () => {
       room.off(RoomEvent.Reconnecting, onReconnecting);
       room.off(RoomEvent.Reconnected, onReconnected);
+      room.off(RoomEvent.TrackSubscribed, onTrackSubscribed);
     };
-  }, [room, onConnectionStateChange]);
+  }, [
+    room,
+    localParticipant,
+    micMuted,
+    videoEnabled,
+    onConnectionStateChange,
+    syncRemoteVideoPublications,
+  ]);
 
   // Real 2-second WebRTC getStats() polling loop (shared AdaptiveTierController & QA-06 recorder)
   useEffect(() => {
@@ -131,11 +152,15 @@ function ActiveRoomMediaView({
 
           if (mediaConnected) {
             for (const pub of room.localParticipant.trackPublications.values()) {
-              if (pub.track) promises.push(pub.track.getRTCStatsReport());
+              if (pub.track) {
+                promises.push(pub.track.getRTCStatsReport().catch(() => undefined));
+              }
             }
             for (const p of room.remoteParticipants.values()) {
               for (const pub of p.trackPublications.values()) {
-                if (pub.track) promises.push(pub.track.getRTCStatsReport());
+                if (pub.track) {
+                  promises.push(pub.track.getRTCStatsReport().catch(() => undefined));
+                }
               }
             }
           }
@@ -169,6 +194,8 @@ function ActiveRoomMediaView({
                   : 'No media for 15s — switched to Tier 3 messaging fallback.';
             onAutoTierChange(decision.tier, reason);
           }
+        } catch {
+          // Ignore transient stats errors while room is reconnecting or closing
         } finally {
           inFlight = false;
         }
@@ -454,7 +481,13 @@ export function App() {
         appointment_id: SEED_IDS.APPOINTMENT_A_ID,
       });
       setConsultationId(created.id);
-      setTier(created.current_tier);
+      const localTier: ConsultationTier =
+        created.current_tier === 'TIER_3_ASYNC_MESSAGING'
+          ? 'TIER_3_ASYNC_MESSAGING'
+          : manualAudioOnly
+            ? 'TIER_2_AUDIO_ONLY'
+            : 'TIER_1_VIDEO_AUDIO';
+      setTier(localTier);
       connectWaitingRoom(created.id);
       await refreshMessages(created.id);
       setStatusMessage(`Waiting room joined (${created.id.slice(0, 8)}...).`);
