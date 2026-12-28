@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { SEED_IDS } from '@doc2u/contracts';
 import { type Browser, expect, type Page, test } from '@playwright/test';
 
 const API = 'http://localhost:3100/api/v1';
@@ -19,7 +19,7 @@ const draft = (page: Page) => page.getByLabel(/Draft for consultation/);
 const editorStatus = (page: Page) => page.getByTestId('editor-status');
 
 async function startNote(page: Page): Promise<void> {
-  await page.getByLabel('Appointment UUID').fill(randomUUID());
+  await page.getByLabel('Appointment UUID').fill(SEED_IDS.APPOINTMENT_A_ID);
   await page.getByRole('button', { name: /Open Consultation/ }).click();
   await page.getByRole('button', { name: 'New note' }).click();
 }

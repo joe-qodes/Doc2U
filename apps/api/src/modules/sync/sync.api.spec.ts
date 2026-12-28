@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { SyncOperationRequest, SyncOperationResult } from '@doc2u/contracts';
+import { SEED_IDS, type SyncOperationRequest, type SyncOperationResult } from '@doc2u/contracts';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test } from '@nestjs/testing';
 import request from 'supertest';
@@ -18,7 +18,8 @@ const user = (hospital: string, role = 'CLINICIAN') => ({
 });
 type Headers = ReturnType<typeof user>;
 
-const author = user(hospitalA);
+// The clinician on the seeded appointment. Notes need a consultation the author takes part in.
+const author = { ...user(hospitalA), 'x-dev-user-id': SEED_IDS.CLINICIAN_A_ID };
 const colleague = user(hospitalA);
 const patient = user(hospitalA, 'PATIENT');
 const outsider = user(hospitalB);
@@ -37,7 +38,7 @@ beforeAll(async () => {
   const res = await http()
     .post('/api/v1/consultations')
     .set(author)
-    .send({ appointment_id: randomUUID() })
+    .send({ appointment_id: SEED_IDS.APPOINTMENT_A_ID })
     .expect(201);
   consultationId = res.body.id;
 });
@@ -201,14 +202,14 @@ describe('GET /sync/changes', () => {
   });
 
   it('pages through a long history without missing a note', async () => {
-    const clinician = user(hospitalA);
+    const start = await latestCursor(author);
     const ids = Array.from({ length: 60 }, () => randomUUID());
-    await submit(clinician, ...ids.slice(0, 30).map((id) => upsert(id, 0, 'x')));
-    await submit(clinician, ...ids.slice(30).map((id) => upsert(id, 0, 'x')));
+    await submit(author, ...ids.slice(0, 30).map((id) => upsert(id, 0, 'x')));
+    await submit(author, ...ids.slice(30).map((id) => upsert(id, 0, 'x')));
     const seen: string[] = [];
-    let cursor: string | undefined;
+    let cursor = start;
     for (let hasMore = true; hasMore;) {
-      const { body } = await readChanges(clinician, cursor).expect(200);
+      const { body } = await readChanges(author, cursor).expect(200);
       seen.push(...body.changes.map((c: { note: { id: string } }) => c.note.id));
       cursor = body.next_cursor;
       hasMore = body.has_more;
