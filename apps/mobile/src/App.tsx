@@ -389,6 +389,7 @@ export function App() {
         // A peer's video/audio choice must never change this device's media. An explicit switch
         // to Tier 3 ends the call for both sides.
         if (parsed.tier === 'TIER_3_ASYNC_MESSAGING') {
+          setForceLowResVideo(false);
           setTier(parsed.tier);
           setJoinSession(null);
           void AudioSession.stopAudioSession();
@@ -478,6 +479,7 @@ export function App() {
       await AudioSession.startAudioSession();
 
       const join = await api.getJoinToken(trimmed);
+      setForceLowResVideo(false);
       tierControllerRef.current = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
       const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
       recorderRef.current.reset();
@@ -518,6 +520,7 @@ export function App() {
   }
 
   async function handleLeave() {
+    setForceLowResVideo(false);
     setJoinSession(null);
     await AudioSession.stopAudioSession();
     setCallState('ENDED');
@@ -632,6 +635,7 @@ export function App() {
               void flushPendingMessages();
             }}
             onDisconnected={() => {
+              setForceLowResVideo(false);
               setJoinSession(null);
               setCallState('ENDED');
               void AudioSession.stopAudioSession();

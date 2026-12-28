@@ -478,6 +478,7 @@ export function App() {
 
       room.on(RoomEvent.Disconnected, () => {
         stopStatsPolling();
+        setForceLowResVideo(false);
         setCallState('ENDED');
         setRemoteCount(0);
         setStatusLog('Call disconnected.');
@@ -492,6 +493,7 @@ export function App() {
       await room.localParticipant.setCameraEnabled(!manualAudioOnly);
       attachLocalVideoPreview(room, !manualAudioOnly);
 
+      setForceLowResVideo(false);
       tierControllerRef.current = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
       const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
       lastTierRef.current = activeTier;
@@ -544,7 +546,7 @@ export function App() {
     setTier(nextTier);
 
     if (roomRef.current) {
-      await applyTierToMedia(roomRef.current, nextTier, true);
+      await applyTierToMedia(roomRef.current, nextTier, nextForce);
     }
     if (nextTier !== 'TIER_3_ASYNC_MESSAGING') {
       sendTierSignal(consultationId.trim(), nextTier);
@@ -560,6 +562,7 @@ export function App() {
     stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
+    setForceLowResVideo(false);
     lastTierRef.current = 'TIER_3_ASYNC_MESSAGING';
     setTier('TIER_3_ASYNC_MESSAGING');
     setRemoteCount(0);
@@ -576,6 +579,7 @@ export function App() {
     stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
+    setForceLowResVideo(false);
     setCallState('ENDED');
     setRemoteCount(0);
   }

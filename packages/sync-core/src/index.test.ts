@@ -188,6 +188,35 @@ describe('@doc2u/sync-core', () => {
         mediaConnected: false,
       }).tier,
     ).toBe('TIER_3_ASYNC_MESSAGING');
+
+    // Exiting Low-Res Video Check restores normal adaptive degradation on bad samples
+    const recoveredController = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
+    expect(recoveredController.isForceLowResVideo).toBe(false);
+    recoveredController.setForceLowResVideo(true);
+    expect(recoveredController.isForceLowResVideo).toBe(true);
+    expect(recoveredController.setForceLowResVideo(false)).toBe('TIER_1_VIDEO_AUDIO');
+    expect(recoveredController.isForceLowResVideo).toBe(false);
+
+    for (const ts of [2_000, 4_000]) {
+      expect(
+        recoveredController.evaluate({
+          timestampMs: ts,
+          packetLossPercent: 6,
+          rttMs: 320,
+          availableBitrateKbps: 110,
+          mediaConnected: true,
+        }).tier,
+      ).toBe('TIER_1_VIDEO_AUDIO');
+    }
+    expect(
+      recoveredController.evaluate({
+        timestampMs: 6_000,
+        packetLossPercent: 6,
+        rttMs: 320,
+        availableBitrateKbps: 110,
+        mediaConnected: true,
+      }).tier,
+    ).toBe('TIER_2_AUDIO_ONLY');
   });
 
   it('computes bounded exponential backoff with jitter capped at maxMs', () => {
