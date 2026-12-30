@@ -169,6 +169,83 @@ export const SyncBatchRequestSchema = z.object({
 });
 export type SyncBatchRequest = z.infer<typeof SyncBatchRequestSchema>;
 
+/** Report Section 4.2: a batch carries at most 50 operations or 256 KB. */
+export const SYNC_LIMITS = {
+  maxOperations: 50,
+  maxBatchBytes: 256 * 1024,
+  changesPageSize: 50,
+} as const;
+
+export const NOTE_BODY_MAX_LENGTH = 20_000;
+
+export const NoteStatusSchema = z.enum(['DRAFT', 'SIGNED']);
+export type NoteStatus = z.infer<typeof NoteStatusSchema>;
+
+export const NoteSchema = z.object({
+  id: z.string().uuid(),
+  hospital_id: z.string().uuid(),
+  consultation_id: z.string().uuid(),
+  author_id: z.string().uuid(),
+  status: NoteStatusSchema,
+  body: z.string().max(NOTE_BODY_MAX_LENGTH),
+  version: z.number().int().positive(),
+  updated_at: z.string().datetime(),
+});
+export type Note = z.infer<typeof NoteSchema>;
+
+/** Payload of a NOTE_DRAFT_UPSERT. A base_version of 0 means "create". */
+export const NoteDraftPayloadSchema = z.object({
+  consultation_id: z.string().uuid(),
+  body: z.string().max(NOTE_BODY_MAX_LENGTH),
+});
+export type NoteDraftPayload = z.infer<typeof NoteDraftPayloadSchema>;
+
+/** PATCH /notes/{id}, sent with If-Match. */
+export const UpdateNoteRequestSchema = z.object({
+  body: z.string().max(NOTE_BODY_MAX_LENGTH),
+});
+export type UpdateNoteRequest = z.infer<typeof UpdateNoteRequestSchema>;
+
+/** Every operation in a batch gets its own outcome, so one conflict cannot block the rest. */
+export const SyncOperationResultSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('APPLIED'),
+    operation_id: z.string().uuid(),
+    version: z.number().int().positive(),
+  }),
+  z.object({
+    outcome: z.literal('CONFLICT'),
+    operation_id: z.string().uuid(),
+    /** The server's copy, so the user can compare both versions and merge. */
+    current: NoteSchema,
+  }),
+  z.object({
+    outcome: z.literal('REJECTED'),
+    operation_id: z.string().uuid(),
+    code: ErrorCodeSchema,
+    message: z.string(),
+  }),
+]);
+export type SyncOperationResult = z.infer<typeof SyncOperationResultSchema>;
+
+export const SyncBatchResponseSchema = z.object({
+  results: z.array(SyncOperationResultSchema),
+});
+export type SyncBatchResponse = z.infer<typeof SyncBatchResponseSchema>;
+
+export const SyncChangeSchema = z.object({
+  resource_type: z.literal('NOTE'),
+  note: NoteSchema,
+});
+export type SyncChange = z.infer<typeof SyncChangeSchema>;
+
+export const SyncChangesResponseSchema = z.object({
+  changes: z.array(SyncChangeSchema),
+  next_cursor: z.string(),
+  has_more: z.boolean(),
+});
+export type SyncChangesResponse = z.infer<typeof SyncChangesResponseSchema>;
+
 // ============================================================================
 // Adaptive Tier Thresholds (Build Plan Page 12 — starting values for QA-06)
 // ============================================================================

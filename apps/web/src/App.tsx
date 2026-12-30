@@ -31,8 +31,10 @@ import {
   type RemoteTrackPublication,
 } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { API_BASE_URL } from './dev-session';
+import { NotesPanel } from './features/notes/NotesPanel';
+import { notesWorkspace } from './features/notes/compose';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3000/ws';
 
 async function collectRoomStatsReports(room: Room): Promise<StatsReportLike[]> {
@@ -932,6 +934,10 @@ export function App() {
           </button>
         </div>
       </section>
+
+      {devRole === 'CLINICIAN' && (
+        <NotesPanel workspace={notesWorkspace} consultationId={consultationId} />
+      )}
     </main>
   );
 }

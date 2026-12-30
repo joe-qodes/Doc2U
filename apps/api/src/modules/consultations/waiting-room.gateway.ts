@@ -8,7 +8,7 @@ import {
 import { ClientWsEventSchema, type ServerWsEvent } from '@doc2u/contracts';
 import type { WebSocket } from 'ws';
 import type { AuthActor } from '../../common/auth-context';
-import { resolveDevActorFromUpgradeRequest } from '../../common/dev-auth.guard';
+import { resolveActorFromUpgradeRequest } from '../../common/dev-auth.guard';
 import { ConsultationsService } from './consultations.service';
 
 const MAX_WS_PAYLOAD_BYTES = 4096;
@@ -30,20 +30,22 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
   ) {}
 
   handleConnection(client: WebSocket, request?: IncomingMessage): void {
-    let actor: AuthActor;
-    try {
-      actor = resolveDevActorFromUpgradeRequest(request);
-    } catch {
-      this.send(client, {
-        type: 'error',
-        code: 'UNAUTHORIZED',
-        message: 'Authentication required',
-      });
-      client.close(1008, 'Unauthorized');
-      return;
-    }
-
-    this.socketActors.set(client, actor);
+    // Listen at once and let each message wait for sign-in, so early messages are not lost.
+    const signedIn = resolveActorFromUpgradeRequest(request).then(
+      (actor) => {
+        this.socketActors.set(client, actor);
+        return true;
+      },
+      () => {
+        this.send(client, {
+          type: 'error',
+          code: 'UNAUTHORIZED',
+          message: 'Authentication required',
+        });
+        client.close(1008, 'Unauthorized');
+        return false;
+      },
+    );
 
     client.on('message', (raw) => {
       const byteLen = Buffer.isBuffer(raw)
@@ -67,7 +69,7 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
           ? Buffer.concat(raw).toString('utf8')
           : Buffer.from(raw).toString('utf8');
 
-      void this.handleRawMessage(client, text);
+      void signedIn.then((ok) => (ok ? this.handleRawMessage(client, text) : undefined));
     });
   }
 
@@ -190,11 +192,7 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
     this.rooms.set(consultationId, subscribers);
   }
 
-  notifyMessageDelivered(
-    consultationId: string,
-    messageId: string,
-    clientMessageId: string,
-  ): void {
+  notifyMessageDelivered(consultationId: string, messageId: string, clientMessageId: string): void {
     this.broadcast(consultationId, {
       type: 'message.delivered',
       consultation_id: consultationId,
