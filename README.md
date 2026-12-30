@@ -38,6 +38,20 @@ Modular-monolith TypeScript monorepo (`pnpm` + `Turborepo`) with a separately de
    pnpm test
    ```
 
+## Offline Clinical Notes
+
+- `packages/sync-core` holds the outbox rules and `SyncEngine`. They know nothing about storage or UI, so web, Android and the Tier 3 message fallback can share them.
+- `apps/web/src/features/notes` is layered as `NotesPanel` (view), `NotesWorkspace` (state holder), `NoteStore` (Dexie) and `Vault` (AES-256-GCM, PIN-wrapped key).
+- `apps/api/src/modules/{notes,sync,change-log}` serve `/notes/{id}`, `/sync/operations` and `/sync/changes`. Storage is in memory behind repository interfaces until the Drizzle schema is merged.
+
+QA-03 and QA-05 run in real browsers against the production build:
+
+```powershell
+pnpm build
+pnpm --filter @doc2u/web exec playwright install chromium   # once, or set E2E_BROWSER_CHANNEL=msedge
+pnpm --filter @doc2u/web test:e2e
+```
+
 ## Mobile Development Build (Android)
 
 Expo Go cannot load LiveKit WebRTC or SQLCipher. Connect your Android phone via USB debugging and run:

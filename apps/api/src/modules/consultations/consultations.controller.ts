@@ -35,6 +35,7 @@ function parseUuidParam(value: string, label = 'id'): string {
 
 @Controller()
 export class ConsultationsController {
+  // Explicit tokens: tsx and Vitest do not emit the type metadata Nest would otherwise read.
   constructor(
     @Inject(ConsultationsService)
     private readonly consultationsService: ConsultationsService,

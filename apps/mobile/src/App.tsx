@@ -28,6 +28,7 @@ import {
   TextInput,
   View,
 } from 'react-native';
+import { getLocalDatabase } from './storage/local-database';
 
 const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:3000/api/v1';
@@ -127,6 +128,8 @@ export function App() {
   const [messages, setMessages] = useState<ConsultationMessage[]>([]);
   const [draftMessage, setDraftMessage] = useState('');
 
+  const [storageStatus, setStorageStatus] = useState('Opening encrypted storage…');
+
   const wsRef = useRef<WebSocket | null>(null);
   const outboxRef = useRef(new InMemoryOutboxQueue());
 
@@ -161,6 +164,14 @@ export function App() {
       wsRef.current?.close();
       void AudioSession.stopAudioSession();
     };
+  }, []);
+
+  useEffect(() => {
+    getLocalDatabase().then(
+      () => setStorageStatus('Encrypted storage ready'),
+      (err: unknown) =>
+        setStorageStatus(err instanceof Error ? err.message : 'Encrypted storage unavailable'),
+    );
   }, []);
 
   function buildWsUrl(): string {
@@ -321,6 +332,7 @@ export function App() {
         <Text style={styles.meta}>
           State: {callState} | Tier: {tier} | Waiting Ready: {readyCount}
         </Text>
+        <Text style={styles.meta}>{storageStatus}</Text>
         <Text style={styles.status}>{statusMessage}</Text>
 
         {tier === 'TIER_3_ASYNC_MESSAGING' && (

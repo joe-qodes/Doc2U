@@ -32,3 +32,8 @@ livekit-server.exe
 *.keystore
 *.apk
 *.aab
+
+# End-to-end test output
+dist-e2e/
+test-results/
+playwright-report/

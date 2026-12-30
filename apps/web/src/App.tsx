@@ -9,8 +9,10 @@ import {
 import { AdaptiveTierController, InMemoryOutboxQueue } from '@doc2u/sync-core';
 import { Room, RoomEvent, Track, type LocalVideoTrack, type RemoteTrack } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { API_BASE_URL } from './dev-session';
+import { NotesPanel } from './features/notes/NotesPanel';
+import { notesWorkspace } from './features/notes/compose';
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:3000/api/v1';
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3000/ws';
 
 export function App() {
@@ -541,6 +543,10 @@ export function App() {
           </button>
         </div>
       </section>
+
+      {devRole === 'CLINICIAN' && (
+        <NotesPanel workspace={notesWorkspace} consultationId={consultationId} />
+      )}
     </main>
   );
 }

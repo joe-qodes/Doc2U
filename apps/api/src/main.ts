@@ -4,9 +4,8 @@ import { resolve } from 'node:path';
 import { Logger } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { WsAdapter } from '@nestjs/platform-ws';
 import { AppModule } from './app.module';
-import { ApiExceptionFilter } from './common/http-exception.filter';
+import { configureApp } from './configure-app';
 import { applyLimits } from './platform/rate-limit';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
@@ -25,15 +24,9 @@ async function bootstrap() {
     rawBody: true,
   });
   applyLimits(app);
-  app.useBodyParser('json', {
-    limit: '256kb',
-    type: ['application/json', 'application/webhook+json'],
-  });
   app.useBodyParser('urlencoded', { limit: '256kb', extended: true });
 
-  app.setGlobalPrefix('api/v1');
-  app.useWebSocketAdapter(new WsAdapter(app));
-  app.useGlobalFilters(new ApiExceptionFilter());
+  configureApp(app);
 
   app.enableCors({
     origin: process.env.CORS_ORIGIN?.split(',') ?? true,
