@@ -7,6 +7,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
 import { AppModule } from './app.module';
 import { ApiExceptionFilter } from './common/http-exception.filter';
+import { applyLimits } from './platform/rate-limit';
 
 for (const candidate of [resolve(process.cwd(), '.env'), resolve(process.cwd(), '../../.env')]) {
   if (existsSync(candidate) && typeof process.loadEnvFile === 'function') {
@@ -23,6 +24,7 @@ async function bootstrap() {
     bodyParser: false,
     rawBody: true,
   });
+  applyLimits(app);
   app.useBodyParser('json', {
     limit: '256kb',
     type: ['application/json', 'application/webhook+json'],
