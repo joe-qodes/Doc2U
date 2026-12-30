@@ -20,10 +20,9 @@ import {
   type Note,
   UpdateNoteRequestSchema,
 } from '@doc2u/contracts';
-import { z } from 'zod';
 import type { AuthenticatedRequest } from '../../common/auth-context';
 import { DevAuthGuard } from '../../common/dev-auth.guard';
-import { parseRequest } from '../../common/parse-request';
+import { parseIdempotencyKey, parseRequest } from '../../common/parse-request';
 import { TenantTransactions } from '../../platform/tenant-transactions';
 import { NotesService, type SaveDraftResult } from './notes.service';
 
@@ -92,15 +91,6 @@ function savedOrPreconditionFailed(result: SaveDraftResult): Note {
   throw new PreconditionFailedException({
     code: 'VERSION_CONFLICT',
     message: `The note changed; its current version is ${result.current.version}`,
-  });
-}
-
-function parseIdempotencyKey(header: string | undefined): string {
-  const key = z.uuid().safeParse(header);
-  if (key.success) return key.data.toLowerCase();
-  throw new BadRequestException({
-    code: 'VALIDATION_ERROR',
-    message: 'Idempotency-Key header must be a UUID',
   });
 }
 
