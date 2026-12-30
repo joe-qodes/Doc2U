@@ -36,6 +36,11 @@ function mapStatusToErrorCode(status: number): ErrorCode {
   }
 }
 
+/** Express rejects oversized bodies with its own error type, before Nest is involved. */
+function isBodyTooLarge(exception: unknown): boolean {
+  return exception instanceof Error && 'type' in exception && exception.type === 'entity.too.large';
+}
+
 /**
  * Enforces Report Section 5 error contract:
  * Every error returns { code, message, request_id } with no stack traces or SQL.
@@ -68,6 +73,10 @@ export class ApiExceptionFilter implements ExceptionFilter {
         code = mapStatusToErrorCode(status);
         message = typeof body === 'string' ? body : exception.message;
       }
+    } else if (isBodyTooLarge(exception)) {
+      status = HttpStatus.PAYLOAD_TOO_LARGE;
+      code = 'PAYLOAD_TOO_LARGE';
+      message = 'Request body is too large';
     }
 
     const envelope: ErrorEnvelope = {
