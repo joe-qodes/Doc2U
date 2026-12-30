@@ -259,3 +259,112 @@ describe('/notes/{id}', () => {
     expect(JSON.stringify(events)).not.toContain('secret');
   });
 });
+
+describe('signing and addenda', () => {
+  const sign = (noteId: string, ifMatch = '"1"', headers: Headers = author) =>
+    http().post(`/api/v1/notes/${noteId}/sign`).set(headers).set('If-Match', ifMatch);
+
+  const addendum = (noteId: string, body: string, key: string = randomUUID(), headers = author) =>
+    http()
+      .post(`/api/v1/notes/${noteId}/addenda`)
+      .set(headers)
+      .set('Idempotency-Key', key)
+      .send({ body });
+
+  it('makes the note immutable and tells other devices', async () => {
+    const noteId = await createNote('final text');
+    const start = await latestCursor(author);
+    const signed = (await sign(noteId).expect(200)).body;
+    expect(signed).toMatchObject({ status: 'SIGNED', version: 2, body: 'final text', addenda: [] });
+    expect(signed.signed_at).toEqual(expect.any(String));
+
+    const edit = await http()
+      .patch(`/api/v1/notes/${noteId}`)
+      .set(author)
+      .set('If-Match', '"2"')
+      .send({ body: 'tampered' })
+      .expect(409);
+    expect(edit.body.code).toBe('INVALID_STATE');
+    expect((await submit(author, upsert(noteId, 2, 'tampered')))[0]).toMatchObject({
+      outcome: 'REJECTED',
+      code: 'INVALID_STATE',
+    });
+    expect((await sign(noteId, '"2"').expect(409)).body.code).toBe('INVALID_STATE');
+    expect((await getNote(author, noteId)).body).toEqual(signed);
+    expect((await readChanges(author, start)).body.changes[0].note).toEqual(signed);
+  });
+
+  it('gives an offline edit made before the signature the signed copy, not a dead end', async () => {
+    const noteId = await createNote('signed text');
+    await sign(noteId).expect(200);
+    const [result] = await submit(author, upsert(noteId, 1, 'typed offline'));
+    expect(result).toMatchObject({
+      outcome: 'CONFLICT',
+      current: { status: 'SIGNED', body: 'signed text' },
+    });
+  });
+
+  it('signs only the version that was read, and never an empty note', async () => {
+    const noteId = await createNote();
+    await submit(author, upsert(noteId, 1, 'newer'));
+    expect((await sign(noteId).expect(412)).body.code).toBe('VERSION_CONFLICT');
+    await http().post(`/api/v1/notes/${noteId}/sign`).set(author).expect(428);
+    expect((await getNote(author, noteId)).body).toMatchObject({ status: 'DRAFT', version: 2 });
+    await sign(await createNote('  ')).expect(400);
+  });
+
+  it('adds a repeated addendum once and keeps the signed text', async () => {
+    const noteId = await createNote('signed text');
+    expect((await addendum(noteId, 'too early').expect(409)).body.code).toBe('INVALID_STATE');
+    await sign(noteId).expect(200);
+
+    const key = randomUUID();
+    const first = (await addendum(noteId, 'late result', key).expect(201)).body;
+    expect((await addendum(noteId, 'late result', key).expect(201)).body).toEqual(first);
+    await addendum(noteId, 'other text', key).expect(400);
+    await addendum(noteId, '   ').expect(400);
+    await http().post(`/api/v1/notes/${noteId}/addenda`).set(author).send({ body: 'x' }).expect(400);
+
+    const stored = (await getNote(author, noteId)).body;
+    expect(stored).toMatchObject({ body: 'signed text', status: 'SIGNED', version: 3 });
+    expect(stored.addenda).toMatchObject([
+      { id: key, body: 'late result', author_id: SEED_IDS.CLINICIAN_A_ID },
+    ]);
+  });
+
+  it('keeps addenda that are sent at the same time', async () => {
+    const noteId = await createNote();
+    await sign(noteId).expect(200);
+    const bodies = ['a', 'b', 'c', 'd'];
+    await Promise.all(bodies.map((body) => addendum(noteId, body).expect(201)));
+    const { addenda } = (await getNote(author, noteId)).body as { addenda: { body: string }[] };
+    expect(addenda.map((a) => a.body).sort()).toEqual(bodies);
+  });
+
+  it.each([
+    ['a patient', patient, 403],
+    ['a colleague', colleague, 404],
+    ['another hospital', outsider, 404],
+  ])('refuses %s', async (_label, headers, status) => {
+    const noteId = await createNote();
+    await sign(noteId, '"1"', headers).expect(status);
+    await sign(noteId).expect(200);
+    await addendum(noteId, 'not mine', randomUUID(), headers).expect(status);
+    expect((await getNote(author, noteId)).body.addenda).toEqual([]);
+  });
+
+  it('audits the signature and the addendum without clinical text (TM-09)', async () => {
+    const noteId = await createNote('secret diagnosis');
+    await sign(noteId).expect(200);
+    await addendum(noteId, 'secret addendum').expect(201);
+    const events = (
+      await app.get(AuditLog, { strict: false }).list({ hospitalId: hospitalA })
+    ).filter((e) => e.resource_id === noteId);
+    expect(events.map((e) => e.action)).toEqual([
+      'NOTE_CREATED',
+      'NOTE_SIGNED',
+      'NOTE_ADDENDUM_ADDED',
+    ]);
+    expect(JSON.stringify(events)).not.toContain('secret');
+  });
+});

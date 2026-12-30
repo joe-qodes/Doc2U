@@ -4,21 +4,28 @@ import {
   Controller,
   Get,
   Headers,
+  HttpCode,
   HttpException,
   HttpStatus,
   Inject,
   Param,
   Patch,
+  Post,
   PreconditionFailedException,
   Req,
   UseGuards,
 } from '@nestjs/common';
-import { type Note, UpdateNoteRequestSchema } from '@doc2u/contracts';
+import {
+  CreateNoteAddendumRequestSchema,
+  type Note,
+  UpdateNoteRequestSchema,
+} from '@doc2u/contracts';
+import { z } from 'zod';
 import type { AuthenticatedRequest } from '../../common/auth-context';
 import { DevAuthGuard } from '../../common/dev-auth.guard';
 import { parseRequest } from '../../common/parse-request';
 import { TenantTransactions } from '../../platform/tenant-transactions';
-import { NotesService } from './notes.service';
+import { NotesService, type SaveDraftResult } from './notes.service';
 
 @Controller('notes')
 @UseGuards(DevAuthGuard)
@@ -47,14 +54,54 @@ export class NotesController {
     const result = await this.transactions.run(actor, (tx) =>
       this.notes.saveDraft(tx, actor, { noteId: id, baseVersion, body: input.body }),
     );
-    if (result.outcome === 'CONFLICT') {
-      throw new PreconditionFailedException({
-        code: 'VERSION_CONFLICT',
-        message: `The note changed; its current version is ${result.current.version}`,
-      });
-    }
-    return result.note;
+    return savedOrPreconditionFailed(result);
   }
+
+  @Post(':id/sign')
+  @HttpCode(HttpStatus.OK)
+  async signNote(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Headers('if-match') ifMatch: string | undefined,
+  ): Promise<Note> {
+    const actor = req.actor!;
+    const baseVersion = parseIfMatch(ifMatch);
+    return savedOrPreconditionFailed(
+      await this.transactions.run(actor, (tx) => this.notes.sign(tx, actor, id, baseVersion)),
+    );
+  }
+
+  @Post(':id/addenda')
+  addAddendum(
+    @Req() req: AuthenticatedRequest,
+    @Param('id') id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
+    @Body() body: unknown,
+  ): Promise<Note> {
+    const actor = req.actor!;
+    const addendumId = parseIdempotencyKey(idempotencyKey);
+    const input = parseRequest(CreateNoteAddendumRequestSchema, body);
+    return this.transactions.run(actor, (tx) =>
+      this.notes.addAddendum(tx, actor, { noteId: id, addendumId, body: input.body }),
+    );
+  }
+}
+
+function savedOrPreconditionFailed(result: SaveDraftResult): Note {
+  if (result.outcome === 'SAVED') return result.note;
+  throw new PreconditionFailedException({
+    code: 'VERSION_CONFLICT',
+    message: `The note changed; its current version is ${result.current.version}`,
+  });
+}
+
+function parseIdempotencyKey(header: string | undefined): string {
+  const key = z.uuid().safeParse(header);
+  if (key.success) return key.data.toLowerCase();
+  throw new BadRequestException({
+    code: 'VALIDATION_ERROR',
+    message: 'Idempotency-Key header must be a UUID',
+  });
 }
 
 function parseIfMatch(header: string | undefined): number {
