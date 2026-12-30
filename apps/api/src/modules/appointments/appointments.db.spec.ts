@@ -2,6 +2,7 @@
 // Needs a freshly migrated database: set TEST_DATABASE_ADMIN_URL and TEST_DATABASE_URL.
 import 'reflect-metadata';
 import assert from 'node:assert/strict';
+import { SEED_IDS } from '@doc2u/contracts';
 import { NestFactory } from '@nestjs/core';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { WsAdapter } from '@nestjs/platform-ws';
@@ -126,6 +127,31 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
     );
     const n = Object.fromEntries(r.rows.map((x: any) => [x.action, x.n]));
     assert.deepEqual(n, { 'appointment.book': 1, 'appointment.cancel': 2, access: 1 });
+  });
+
+  test('real sign-in protects consultations and the waiting room', async () => {
+    const token = await login('clinician@a.test');
+    const body = { appointment_id: SEED_IDS.APPOINTMENT_A_ID };
+    assert.equal((await call('POST', 'consultations', 'forged', body)).status, 401);
+    const made = await call('POST', 'consultations', token, body);
+    assert.equal(made.status, 201);
+
+    const url = base.replace('http', 'ws').replace('/api/v1/', '/ws');
+    const firstEvent = (value: string) =>
+      new Promise<any>((done, failed) => {
+        const socket = new WebSocket(url, ['bearer', value]);
+        socket.onerror = failed;
+        socket.onopen = () =>
+          socket.send(
+            JSON.stringify({ type: 'consultation.subscribe', consultation_id: made.body.id }),
+          );
+        socket.onmessage = (m) => {
+          done(JSON.parse(String(m.data)));
+          socket.close();
+        };
+      });
+    assert.equal((await firstEvent(token)).type, 'consultation.state');
+    assert.equal((await firstEvent('forged')).code, 'UNAUTHORIZED');
   });
 
   test('TM-08: oversized and flooded requests are refused', async () => {

@@ -29,13 +29,13 @@ export const audit = (tx: Tx, c: Ctx, action: string, resource: string, outcome 
   tx.execute(sql`insert into audit_events(hospital_id,actor_id,action,resource,outcome,request_id)
     values (${c.hospitalId},${c.userId},${action},${resource},${outcome},${randomUUID()})`);
 
-export async function auth(header: string | undefined, role: string): Promise<Ctx> {
-  const token = header?.replace(/^Bearer /, '');
-  if (!token) throw fail(401, 'UNAUTHORIZED');
-  const c = await db().transaction(async (tx) => {
+// The signed-in user behind a session token, or null. Role and hospital come from the database only.
+export const sessionActor = (token: string): Promise<Ctx | null> =>
+  db().transaction(async (tx) => {
     const [s] = await rows(
       tx,
-      sql`select * from sessions where token_hash=${sha(token)} and expires_at>now()`,
+      sql`select s.* from sessions s join users u on u.id=s.user_id and u.status='ACTIVE'
+        where s.token_hash=${sha(token)} and s.expires_at>now()`,
     );
     if (!s) return null;
     await tx.execute(sql`select set_config('app.user_id', ${s.user_id}, true)`);
@@ -45,6 +45,11 @@ export async function auth(header: string | undefined, role: string): Promise<Ct
     );
     return m ? { userId: s.user_id, hospitalId: s.hospital_id, role: m.role } : null;
   });
+
+export async function auth(header: string | undefined, role: string): Promise<Ctx> {
+  const token = header?.replace(/^Bearer /, '');
+  if (!token) throw fail(401, 'UNAUTHORIZED');
+  const c = await sessionActor(token);
   if (!c) throw fail(401, 'UNAUTHORIZED');
   if (c.role !== role) {
     await withTenant(c.hospitalId, (tx) => audit(tx, c, 'access', role, 'DENIED'));

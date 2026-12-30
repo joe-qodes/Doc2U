@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { RoleSchema, SEED_IDS } from '@doc2u/contracts';
 import { z } from 'zod';
+import { sessionActor } from '../platform/database';
 import type { AuthActor, AuthenticatedRequest } from './auth-context';
 
 const UuidSchema = z.string().uuid();
@@ -47,7 +48,8 @@ export function resolveDevActorFromInputs(inputs: {
     userId: parsedUser.data,
     hospitalId: parsedHospital.data,
     role: parsedRole.data,
-    deviceId: inputs.deviceId && inputs.deviceId.trim().length > 0 ? inputs.deviceId.trim() : undefined,
+    deviceId:
+      inputs.deviceId && inputs.deviceId.trim().length > 0 ? inputs.deviceId.trim() : undefined,
   };
 }
 
@@ -66,22 +68,45 @@ export function resolveDevActorFromUpgradeRequest(req?: IncomingMessage): AuthAc
   });
 }
 
+async function actorFromToken(token: string): Promise<AuthActor> {
+  const actor = await sessionActor(token);
+  if (!actor) {
+    throw new UnauthorizedException({ code: 'UNAUTHORIZED', message: 'Authentication required' });
+  }
+  return { ...actor, role: RoleSchema.parse(actor.role) };
+}
+
 /**
- * Temporary dev-only guard matching the build plan's "fake logged-in user"
- * contract so Alfred and Jonathan can develop before Godfred merges real auth.
- *
- * Disabled automatically when NODE_ENV === 'production' or ALLOW_DEV_FAKE_AUTH !== 'true'.
+ * Waiting-room sign-in. Android can send an Authorization header. Browsers cannot, so they
+ * open the socket with new WebSocket(url, ['bearer', token]), which keeps the token out of URLs.
+ */
+export async function resolveActorFromUpgradeRequest(req?: IncomingMessage): Promise<AuthActor> {
+  const header = req?.headers.authorization;
+  const [scheme, value] = (req?.headers['sec-websocket-protocol'] ?? '')
+    .split(',')
+    .map((p) => p.trim());
+  if (header?.startsWith('Bearer ')) return actorFromToken(header.slice(7));
+  if (scheme === 'bearer' && value) return actorFromToken(value);
+  return resolveDevActorFromUpgradeRequest(req);
+}
+
+/**
+ * Accepts a real session token. The x-dev-* headers still work, only when no token is sent
+ * and ALLOW_DEV_FAKE_AUTH=true outside production.
  */
 @Injectable()
 export class DevAuthGuard implements CanActivate {
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    req.actor = resolveDevActorFromInputs({
-      userId: req.header('x-dev-user-id'),
-      hospitalId: req.header('x-dev-hospital-id'),
-      role: req.header('x-dev-role'),
-      deviceId: req.header('x-dev-device-id'),
-    });
+    const header = req.header('authorization');
+    req.actor = header?.startsWith('Bearer ')
+      ? await actorFromToken(header.slice(7))
+      : resolveDevActorFromInputs({
+          userId: req.header('x-dev-user-id'),
+          hospitalId: req.header('x-dev-hospital-id'),
+          role: req.header('x-dev-role'),
+          deviceId: req.header('x-dev-device-id'),
+        });
     return true;
   }
 }
