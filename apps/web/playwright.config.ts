@@ -21,6 +21,7 @@ export default defineConfig({
       env: {
         PORT: String(API_PORT),
         ALLOW_DEV_FAKE_AUTH: 'true',
+        RATE_LIMIT_PER_MINUTE: '100000',
         CORS_ORIGIN: `http://localhost:${WEB_PORT}`,
       },
     },
