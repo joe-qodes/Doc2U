@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { API_BASE_URL } from '../../dev-session';
+import { createPharmacistDesk } from '../prescriptions/compose';
+import { PharmacistScreen } from '../prescriptions/PharmacistScreen';
 
 // The token lives in memory only: a reload signs the user out, and nothing is written to storage.
 type Session = { token: string; role: string };
@@ -76,11 +78,17 @@ export function Portal() {
           <button onClick={signOut}>Sign out</button>
           {session.role === 'PATIENT' && <Patient token={session.token} />}
           {session.role === 'CLINICIAN' && <Queue token={session.token} />}
-          {!['PATIENT', 'CLINICIAN'].includes(session.role) && <p>No screens for this role yet.</p>}
+          {session.role === 'PHARMACIST' && <Pharmacist token={session.token} />}
+          {!['PATIENT', 'CLINICIAN', 'PHARMACIST'].includes(session.role) && <p>No screens for this role yet.</p>}
         </>
       )}
     </main>
   );
+}
+
+function Pharmacist({ token }: { token: string }) {
+  const [desk] = useState(() => createPharmacistDesk(token));
+  return <PharmacistScreen desk={desk} />;
 }
 
 function Patient({ token }: { token: string }) {
