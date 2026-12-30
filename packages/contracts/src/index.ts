@@ -266,6 +266,40 @@ export const SyncChangesResponseSchema = z.object({
 export type SyncChangesResponse = z.infer<typeof SyncChangesResponseSchema>;
 
 // ============================================================================
+// Prescriptions: ISSUED -> VERIFIED -> DISPENSED, online only (Jonathan's Track)
+// ============================================================================
+
+export const PrescriptionStatusSchema = z.enum(['ISSUED', 'VERIFIED', 'DISPENSED']);
+export type PrescriptionStatus = z.infer<typeof PrescriptionStatusSchema>;
+
+export const PrescriptionItemSchema = z.object({
+  medicine: z.string().trim().min(1).max(200),
+  dose: z.string().trim().min(1).max(100),
+  frequency: z.string().trim().min(1).max(100),
+  duration_days: z.number().int().min(1).max(365),
+});
+export type PrescriptionItem = z.infer<typeof PrescriptionItemSchema>;
+
+export const PrescriptionSchema = z.object({
+  id: z.string().uuid(),
+  hospital_id: z.string().uuid(),
+  consultation_id: z.string().uuid(),
+  prescriber_id: z.string().uuid(),
+  items: z.array(PrescriptionItemSchema).min(1),
+  status: PrescriptionStatusSchema,
+  version: z.number().int().positive(),
+  issued_at: z.string().datetime(),
+});
+export type Prescription = z.infer<typeof PrescriptionSchema>;
+
+/** POST /prescriptions. The Idempotency-Key header becomes the prescription's id. */
+export const IssuePrescriptionRequestSchema = z.object({
+  consultation_id: z.string().uuid(),
+  items: z.array(PrescriptionItemSchema).min(1).max(20),
+});
+export type IssuePrescriptionRequest = z.infer<typeof IssuePrescriptionRequestSchema>;
+
+// ============================================================================
 // Adaptive Tier Thresholds (Build Plan Page 12 — starting values for QA-06)
 // ============================================================================
 
