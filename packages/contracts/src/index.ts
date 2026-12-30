@@ -181,6 +181,15 @@ export const NOTE_BODY_MAX_LENGTH = 20_000;
 export const NoteStatusSchema = z.enum(['DRAFT', 'SIGNED']);
 export type NoteStatus = z.infer<typeof NoteStatusSchema>;
 
+/** A correction or late entry. Signed notes never change, so additions are kept beside them. */
+export const NoteAddendumSchema = z.object({
+  id: z.string().uuid(),
+  author_id: z.string().uuid(),
+  body: z.string().min(1).max(NOTE_BODY_MAX_LENGTH),
+  created_at: z.string().datetime(),
+});
+export type NoteAddendum = z.infer<typeof NoteAddendumSchema>;
+
 export const NoteSchema = z.object({
   id: z.string().uuid(),
   hospital_id: z.string().uuid(),
@@ -190,6 +199,10 @@ export const NoteSchema = z.object({
   body: z.string().max(NOTE_BODY_MAX_LENGTH),
   version: z.number().int().positive(),
   updated_at: z.string().datetime(),
+  /** Null while the note is a draft. */
+  signed_at: z.string().datetime().nullable(),
+  /** Oldest first. Empty while the note is a draft. */
+  addenda: z.array(NoteAddendumSchema),
 });
 export type Note = z.infer<typeof NoteSchema>;
 
@@ -205,6 +218,12 @@ export const UpdateNoteRequestSchema = z.object({
   body: z.string().max(NOTE_BODY_MAX_LENGTH),
 });
 export type UpdateNoteRequest = z.infer<typeof UpdateNoteRequestSchema>;
+
+/** POST /notes/{id}/addenda. The Idempotency-Key header becomes the addendum's id. */
+export const CreateNoteAddendumRequestSchema = z.object({
+  body: z.string().trim().min(1).max(NOTE_BODY_MAX_LENGTH),
+});
+export type CreateNoteAddendumRequest = z.infer<typeof CreateNoteAddendumRequestSchema>;
 
 /** Every operation in a batch gets its own outcome, so one conflict cannot block the rest. */
 export const SyncOperationResultSchema = z.discriminatedUnion('outcome', [

@@ -10,6 +10,7 @@ import {
   type ConsultationMessage,
   type CreateConsultationMessageRequest,
   type CreateConsultationRequest,
+  type CreateNoteAddendumRequest,
   type ErrorEnvelope,
   type JoinTokenResponse,
   type Note,
@@ -164,6 +165,29 @@ export class Doc2UApiClient {
       method: 'PATCH',
       body: input,
       ifMatch: `"${version}"`,
+      schema: NoteSchema,
+    });
+  }
+
+  /** Signs the version the clinician read. Rejects with a 412 ApiError if it changed since. */
+  signNote(noteId: string, version: number): Promise<Note> {
+    return this.request(`/notes/${encodeURIComponent(noteId)}/sign`, {
+      method: 'POST',
+      ifMatch: `"${version}"`,
+      schema: NoteSchema,
+    });
+  }
+
+  /** Repeating a call with the same `addendumId` adds the addendum once. */
+  addNoteAddendum(
+    noteId: string,
+    addendumId: string,
+    input: CreateNoteAddendumRequest,
+  ): Promise<Note> {
+    return this.request(`/notes/${encodeURIComponent(noteId)}/addenda`, {
+      method: 'POST',
+      body: input,
+      idempotencyKey: addendumId,
       schema: NoteSchema,
     });
   }
