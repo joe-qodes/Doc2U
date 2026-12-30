@@ -377,6 +377,15 @@ export function App() {
       }
       if (parsed.type === 'consultation.state') {
         setReadyCount(parsed.ready_participant_count);
+        if (parsed.status === 'ENDED') {
+          stopStatsPolling();
+          void roomRef.current?.disconnect();
+          roomRef.current = null;
+          setForceLowResVideo(false);
+          setRemoteCount(0);
+          setCallState('ENDED');
+          setStatusLog('Consultation ended for everyone.');
+        }
       } else if (parsed.type === 'consultation.tier') {
         // A peer's video/audio choice must never change this device's media
         if (parsed.tier === 'TIER_3_ASYNC_MESSAGING') {
@@ -452,6 +461,15 @@ export function App() {
 
       stopStatsPolling();
       await roomRef.current?.disconnect();
+
+      // Reset adaptive tier state before connecting so TrackSubscribed never reads a stale tier
+      // or low-res override from the previous call.
+      setForceLowResVideo(false);
+      tierControllerRef.current = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
+      const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
+      lastTierRef.current = activeTier;
+      setTier(activeTier);
+
       const room = new Room({
         adaptiveStream: true,
         dynacast: true,
@@ -529,11 +547,6 @@ export function App() {
       await room.localParticipant.setCameraEnabled(!manualAudioOnly);
       attachLocalVideoPreview(room, !manualAudioOnly);
 
-      setForceLowResVideo(false);
-      tierControllerRef.current = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
-      const activeTier = tierControllerRef.current.setManualAudioOnly(manualAudioOnly, true);
-      lastTierRef.current = activeTier;
-      setTier(activeTier);
       setCallState('CONNECTED');
       recorderRef.current.reset();
       startStatsPolling(room, trimmed);
@@ -618,6 +631,26 @@ export function App() {
     setForceLowResVideo(false);
     setCallState('ENDED');
     setRemoteCount(0);
+  }
+
+  async function handleEndCallForEveryone() {
+    const targetId = consultationId.trim();
+    if (wsRef.current?.readyState === WebSocket.OPEN && targetId) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'consultation.end',
+          consultation_id: targetId,
+        }),
+      );
+    }
+    stopStatsPolling();
+    await roomRef.current?.disconnect();
+    roomRef.current = null;
+    setForceLowResVideo(false);
+    setRemoteCount(0);
+    setReadyCount(0);
+    setCallState('ENDED');
+    setStatusLog('Consultation ended for everyone.');
   }
 
   function handleResetQa06() {
@@ -791,6 +824,13 @@ export function App() {
             disabled={callState !== 'CONNECTED' && callState !== 'RECONNECTING'}
           >
             End Call
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleEndCallForEveryone()}
+            disabled={!consultationId.trim()}
+          >
+            End Call for Everyone
           </button>
         </div>
       </section>

@@ -423,6 +423,13 @@ export function App() {
       }
       if (parsed.type === 'consultation.state') {
         setReadyCount(parsed.ready_participant_count);
+        if (parsed.status === 'ENDED') {
+          setForceLowResVideo(false);
+          setJoinSession(null);
+          void AudioSession.stopAudioSession();
+          setCallState('ENDED');
+          setStatusMessage('Consultation ended for everyone.');
+        }
       } else if (parsed.type === 'consultation.tier') {
         // A peer's video/audio choice must never change this device's media. An explicit switch
         // to Tier 3 ends the call for both sides.
@@ -571,6 +578,24 @@ export function App() {
     setStatusMessage('Call ended.');
   }
 
+  async function handleEndForEveryone() {
+    const id = activeConsultationIdRef.current;
+    if (wsRef.current?.readyState === WebSocket.OPEN && id) {
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'consultation.end',
+          consultation_id: id,
+        }),
+      );
+    }
+    setForceLowResVideo(false);
+    setJoinSession(null);
+    await AudioSession.stopAudioSession();
+    setReadyCount(0);
+    setCallState('ENDED');
+    setStatusMessage('Consultation ended for everyone.');
+  }
+
   async function handleShareCsv() {
     const csv = recorderRef.current.toCsv();
     await Share.share({
@@ -651,6 +676,11 @@ export function App() {
             disabled={callState !== 'CONNECTED'}
           />
           <Button title="End Call" onPress={() => void handleLeave()} disabled={!joinSession} />
+          <Button
+            title="End Call for Everyone"
+            onPress={() => void handleEndForEveryone()}
+            disabled={!consultationId.trim()}
+          />
         </View>
 
         {joinSession && (

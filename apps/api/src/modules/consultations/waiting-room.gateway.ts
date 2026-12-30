@@ -183,6 +183,26 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
         });
         break;
       }
+      case 'consultation.end': {
+        const subscribers = this.rooms.get(event.consultation_id);
+        if (!subscribers || !subscribers.has(client)) {
+          this.send(client, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: 'Must subscribe to consultation before ending it',
+          });
+          return;
+        }
+        await this.consultationsService.endConsultation(actor, event.consultation_id);
+        this.readyClients.delete(event.consultation_id);
+        this.broadcast(event.consultation_id, {
+          type: 'consultation.state',
+          consultation_id: event.consultation_id,
+          status: 'ENDED',
+          ready_participant_count: 0,
+        });
+        break;
+      }
     }
   }
 

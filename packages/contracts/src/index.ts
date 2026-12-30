@@ -110,6 +110,10 @@ export const ClientWsEventSchema = z.discriminatedUnion('type', [
     consultation_id: z.string().uuid(),
     tier: ConsultationTierSchema,
   }),
+  z.object({
+    type: z.literal('consultation.end'),
+    consultation_id: z.string().uuid(),
+  }),
 ]);
 export type ClientWsEvent = z.infer<typeof ClientWsEventSchema>;
 

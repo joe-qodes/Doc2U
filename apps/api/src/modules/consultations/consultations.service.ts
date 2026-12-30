@@ -184,6 +184,12 @@ export class ConsultationsService {
     return this.repository.saveConsultation(consultation);
   }
 
+  async endConsultation(actor: AuthActor, consultationId: string): Promise<Consultation> {
+    const consultation = await this.getConsultationForActor(actor, consultationId);
+    consultation.status = 'ENDED';
+    return this.repository.saveConsultation(consultation);
+  }
+
   async listMessages(actor: AuthActor, consultationId: string): Promise<ConsultationMessage[]> {
     await this.getConsultationForActor(actor, consultationId);
     return this.repository.listMessages(actor.hospitalId, consultationId);
