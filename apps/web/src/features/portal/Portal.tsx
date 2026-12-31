@@ -61,7 +61,11 @@ export function Portal() {
         undefined,
         {
           method: 'POST',
-          body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
+          body: JSON.stringify({
+            email: form.get('email'),
+            password: form.get('password'),
+            code: form.get('code') || undefined,
+          }),
         },
       );
       setError('');
@@ -97,12 +101,17 @@ export function Portal() {
             Password{' '}
             <input name="password" type="password" required autoComplete="current-password" />
           </label>
+          <label>
+            Authenticator code (if turned on){' '}
+            <input name="code" inputMode="numeric" autoComplete="one-time-code" />
+          </label>
           <button type="submit">Sign in</button>
           {error && <p role="alert">{error}</p>}
         </form>
       ) : (
         <>
           <button onClick={signOut}>Sign out</button>
+          {session.role !== 'PATIENT' && <Mfa token={session.token} />}
           {session.role === 'PATIENT' && <Patient token={session.token} onJoin={join} />}
           {session.role === 'CLINICIAN' && <Queue token={session.token} onJoin={join} />}
           {session.role === 'PHARMACIST' && <Pharmacist token={session.token} />}
@@ -243,5 +252,53 @@ function Queue({ token, onJoin }: { token: string; onJoin: Join }) {
         ))}
       </ul>
     </>
+  );
+}
+
+function Mfa({ token }: { token: string }) {
+  const [secret, setSecret] = useState('');
+  const [code, setCode] = useState('');
+  const [message, setMessage] = useState('');
+  const run = (work: () => Promise<void>) => work().catch((e: Error) => setMessage(e.message));
+
+  return (
+    <section>
+      <button
+        onClick={() =>
+          run(async () => {
+            const r = await call<{ secret: string }>('auth/mfa/setup', token, { method: 'POST' });
+            setSecret(r.secret);
+          })
+        }
+      >
+        Set up two-step sign-in
+      </button>
+      {secret && (
+        <p>
+          Add this key to your authenticator app: <code>{secret}</code>
+          <br />
+          <input
+            aria-label="Code from app"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+          />
+          <button
+            onClick={() =>
+              run(async () => {
+                await call('auth/mfa/enable', token, {
+                  method: 'POST',
+                  body: JSON.stringify({ code }),
+                });
+                setSecret('');
+                setMessage('Two-step sign-in is on.');
+              })
+            }
+          >
+            Turn on
+          </button>
+        </p>
+      )}
+      <p role="status">{message}</p>
+    </section>
   );
 }

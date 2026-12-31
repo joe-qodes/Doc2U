@@ -13,6 +13,7 @@ import { seed } from '../../../db/seed';
 import { AppModule } from '../../app.module';
 import { ApiExceptionFilter } from '../../common/http-exception.filter';
 import { db } from '../../platform/database';
+import { toBase32, totp, unseal } from '../identity/totp';
 import { applyLimits } from '../../platform/rate-limit';
 
 const { TEST_DATABASE_ADMIN_URL: adminUrl, TEST_DATABASE_URL: appUrl } = process.env;
@@ -22,6 +23,7 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
   let app: NestExpressApplication;
   let admin: ReturnType<typeof drizzle>;
   let base: string;
+  let resetLimits: () => void;
   beforeAll(async () => {
     process.env.DATABASE_URL = appUrl;
     await seed(adminUrl!, password);
@@ -30,7 +32,7 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
       logger: ['error'],
       bodyParser: false,
     });
-    applyLimits(app);
+    resetLimits = applyLimits(app);
     app.useBodyParser('json', { limit: '256kb' });
     app.useWebSocketAdapter(new WsAdapter(app));
     app.setGlobalPrefix('api/v1');
@@ -170,7 +172,31 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
     assert.equal((await call('GET', 'slots', kept)).status, 200);
   });
 
+  test('staff two-step sign-in', async () => {
+    resetLimits(); // earlier tests used up this minute's sign-ins
+    process.env.MFA_KEY = Buffer.alloc(32, 1).toString('base64');
+    const email = 'pharmacist@a.test';
+    const token = await login(email);
+    const { secret } = (await call('POST', 'auth/mfa/setup', token)).body;
+    const [u] = (await admin.execute(sql`select mfa_secret_enc from users where email=${email}`))
+      .rows;
+    const bytes = unseal(u!.mfa_secret_enc as string);
+    assert.equal(toBase32(bytes), secret);
+    const step = Math.floor(Date.now() / 30_000);
+    assert.equal(
+      (await call('POST', 'auth/mfa/enable', token, { code: totp(bytes, step) })).status,
+      204,
+    );
+    const attempt = (code?: string) =>
+      call('POST', 'auth/login', undefined, { email, password, code });
+    assert.equal((await attempt()).body.code, 'MFA_REQUIRED');
+    assert.equal((await attempt(totp(bytes, step))).status, 401); // already used
+    assert.equal((await attempt(totp(bytes, step + 1))).status, 200);
+    assert.equal((await call('POST', 'auth/mfa/setup', token)).status, 409);
+  });
+
   test('TM-08: oversized and flooded requests are refused', async () => {
+    resetLimits();
     assert.equal(
       (await call('POST', 'auth/login', undefined, { email: 'x'.repeat(300_000) })).status,
       413,
