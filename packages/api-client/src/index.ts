@@ -1,12 +1,16 @@
 import {
+  AppointmentSchema,
   ConsultationMessageSchema,
   ConsultationSchema,
   ErrorEnvelopeSchema,
   JoinTokenResponseSchema,
   NoteSchema,
   PrescriptionSchema,
+  QueueEntrySchema,
+  SignInResponseSchema,
   SyncBatchResponseSchema,
   SyncChangesResponseSchema,
+  type Appointment,
   type Consultation,
   type ConsultationMessage,
   type CreateConsultationMessageRequest,
@@ -17,6 +21,8 @@ import {
   type JoinTokenResponse,
   type Note,
   type Prescription,
+  type QueueEntry,
+  type SignInResponse,
   type SyncBatchRequest,
   type SyncBatchResponse,
   type SyncChangesResponse,
@@ -111,6 +117,31 @@ export class Doc2UApiClient {
     }
 
     return options.schema.parse(json);
+  }
+
+  signIn(email: string, password: string): Promise<SignInResponse> {
+    return this.request('/auth/login', {
+      method: 'POST',
+      body: { email, password },
+      schema: SignInResponseSchema,
+    });
+  }
+
+  /** Ends the session whose token `getAuthHeaders` sends. */
+  signOut(): Promise<void> {
+    return this.request('/auth/logout', { method: 'POST', schema: z.void() });
+  }
+
+  /** The signed-in patient's own appointments. */
+  listAppointments(): Promise<Appointment[]> {
+    return this.request('/appointments', { schema: z.array(AppointmentSchema) });
+  }
+
+  /** The signed-in clinician's patients on one day, given as YYYY-MM-DD. */
+  listQueue(date: string): Promise<QueueEntry[]> {
+    return this.request(`/queue?date=${encodeURIComponent(date)}`, {
+      schema: z.array(QueueEntrySchema),
+    });
   }
 
   createConsultation(
