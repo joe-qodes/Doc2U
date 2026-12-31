@@ -155,6 +155,70 @@ describe('@doc2u/sync-core', () => {
     expect(recovered.changed).toBe(true);
   });
 
+  it('holds low-res video when forceLowResVideo is enabled for clinical visual checks, while still falling back on 15s disconnect', () => {
+    const controller = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
+    expect(controller.setForceLowResVideo(true)).toBe('TIER_1_VIDEO_AUDIO');
+
+    for (const ts of [2_000, 4_000, 6_000, 8_000]) {
+      expect(
+        controller.evaluate({
+          timestampMs: ts,
+          packetLossPercent: 6,
+          rttMs: 320,
+          availableBitrateKbps: 110,
+          mediaConnected: true,
+        }).tier,
+      ).toBe('TIER_1_VIDEO_AUDIO');
+    }
+
+    // Complete 15s outage still safely falls back to Tier 3 messaging
+    controller.evaluate({
+      timestampMs: 10_000,
+      packetLossPercent: 100,
+      rttMs: 0,
+      availableBitrateKbps: 0,
+      mediaConnected: false,
+    });
+    expect(
+      controller.evaluate({
+        timestampMs: 25_000,
+        packetLossPercent: 100,
+        rttMs: 0,
+        availableBitrateKbps: 0,
+        mediaConnected: false,
+      }).tier,
+    ).toBe('TIER_3_ASYNC_MESSAGING');
+
+    // Exiting Low-Res Video Check restores normal adaptive degradation on bad samples
+    const recoveredController = new AdaptiveTierController('TIER_2_AUDIO_ONLY');
+    expect(recoveredController.isForceLowResVideo).toBe(false);
+    recoveredController.setForceLowResVideo(true);
+    expect(recoveredController.isForceLowResVideo).toBe(true);
+    expect(recoveredController.setForceLowResVideo(false)).toBe('TIER_1_VIDEO_AUDIO');
+    expect(recoveredController.isForceLowResVideo).toBe(false);
+
+    for (const ts of [2_000, 4_000]) {
+      expect(
+        recoveredController.evaluate({
+          timestampMs: ts,
+          packetLossPercent: 6,
+          rttMs: 320,
+          availableBitrateKbps: 110,
+          mediaConnected: true,
+        }).tier,
+      ).toBe('TIER_1_VIDEO_AUDIO');
+    }
+    expect(
+      recoveredController.evaluate({
+        timestampMs: 6_000,
+        packetLossPercent: 6,
+        rttMs: 320,
+        availableBitrateKbps: 110,
+        mediaConnected: true,
+      }).tier,
+    ).toBe('TIER_2_AUDIO_ONLY');
+  });
+
   it('computes bounded exponential backoff with jitter capped at maxMs', () => {
     expect(computeBackoffWithJitterMs(0, 1000, 60000, () => 0)).toBe(1000);
     expect(computeBackoffWithJitterMs(10, 1000, 60000, () => 1)).toBe(60000);

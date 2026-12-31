@@ -402,4 +402,81 @@ describe('Consultations HTTP & /ws E2E Integration', () => {
     expect(tamperedRes.status).toBe(400);
     expect(tamperedRes.body.code).toBe('VALIDATION_ERROR');
   });
+
+  it('ends a consultation for everyone, blocks new join tokens and tier updates, and sends ENDED to late subscribers', async () => {
+    const created = await request(baseUrl)
+      .post('/api/v1/consultations')
+      .set('x-dev-role', 'CLINICIAN')
+      .send({ appointment_id: SEED_IDS.APPOINTMENT_A_ID });
+    const id = created.body.id as string;
+
+    const clinicianWs = await openWs(
+      `${wsBaseUrl}?dev_user_id=${SEED_IDS.CLINICIAN_A_ID}&dev_role=CLINICIAN`,
+    );
+    const patientWs = await openWs(
+      `${wsBaseUrl}?dev_user_id=${SEED_IDS.PATIENT_A_ID}&dev_role=PATIENT`,
+    );
+    openSockets.push(clinicianWs, patientWs);
+
+    const bothReady = waitForWsEvent(
+      patientWs,
+      (e) => e.type === 'consultation.state' && e.ready_participant_count === 2,
+    );
+    clinicianWs.send(JSON.stringify({ type: 'consultation.ready', consultation_id: id }));
+    patientWs.send(JSON.stringify({ type: 'consultation.ready', consultation_id: id }));
+    await bothReady;
+
+    // Clinician ends call for everyone -> patient receives ENDED
+    const endedForPatient = waitForWsEvent(
+      patientWs,
+      (e) => e.type === 'consultation.state' && e.status === 'ENDED',
+    );
+    clinicianWs.send(JSON.stringify({ type: 'consultation.end', consultation_id: id }));
+    const endedEvent = await endedForPatient;
+    expect(endedEvent).toEqual({
+      type: 'consultation.state',
+      consultation_id: id,
+      status: 'ENDED',
+      ready_participant_count: 0,
+    });
+
+    // New join token must be refused with 409 INVALID_STATE
+    const tokenRes = await request(baseUrl)
+      .post(`/api/v1/consultations/${id}/join-token`)
+      .set('x-dev-role', 'PATIENT')
+      .set('x-dev-user-id', SEED_IDS.PATIENT_A_ID);
+    expect(tokenRes.status).toBe(409);
+    expect(tokenRes.body.code).toBe('INVALID_STATE');
+
+    // Tier 3 update after end must be refused and NOT reopen the consultation
+    const tierErrPromise = waitForWsEvent(
+      patientWs,
+      (e) => e.type === 'error' && e.code === 'INVALID_STATE',
+    );
+    patientWs.send(
+      JSON.stringify({
+        type: 'consultation.tier',
+        consultation_id: id,
+        tier: 'TIER_3_ASYNC_MESSAGING',
+      }),
+    );
+    expect(await tierErrPromise).toMatchObject({ type: 'error', code: 'INVALID_STATE' });
+
+    const fetched = await request(baseUrl).get(`/api/v1/consultations/${id}`);
+    expect(fetched.body.status).toBe('ENDED');
+
+    // Late subscriber connecting after end must receive ENDED (not WAITING)
+    const lateWs = await openWs(
+      `${wsBaseUrl}?dev_user_id=${SEED_IDS.PATIENT_A_ID}&dev_role=PATIENT`,
+    );
+    openSockets.push(lateWs);
+    const lateState = waitForWsEvent(lateWs, (e) => e.type === 'consultation.state');
+    lateWs.send(JSON.stringify({ type: 'consultation.subscribe', consultation_id: id }));
+    expect(await lateState).toEqual({
+      type: 'consultation.state',
+      consultation_id: id,
+      status: 'ENDED',
+      ready_participant_count: 0,
+    });
+  });
 });

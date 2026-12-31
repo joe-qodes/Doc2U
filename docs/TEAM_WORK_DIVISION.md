@@ -270,7 +270,7 @@ Every hospital-owned table MUST include `hospital_id UUID NOT NULL REFERENCES ho
 ### Clients, Adaptive Tier Policy & Mobile Build (`apps/web`, `apps/mobile`, `packages/sync-core`)
 - **Audio-First & Simulcast (ADR-003):** Join with audio enabled first; video uses simulcast (`adaptiveStream: true`, `dynacast: true`), never auto-started on weak links.
 - **Automatic Tier Policy (`AdaptiveTierController` in `packages/sync-core`):** Poll WebRTC `getStats()` every **2 s**:
-  - **Video → Audio-Only:** `3` consecutive bad samples (`packetLoss >= 4%` OR `RTT >= 250 ms` OR `availableBitrate < 200 kbps`) → drops in ~6 s (beats 10 s `QA-06` target).
+  - **Video → Audio-Only:** `3` consecutive bad samples (`packetLoss >= 4%` OR `RTT >= 250 ms` OR `availableBitrate < 160 kbps`) → drops in ~6 s (beats 10 s `QA-06` target). Threshold lowered from `200` to `160 kbps` to accommodate the ultra-low `h90` simulcast layer (`90–160 kbps`) on weak rural 3G links while still degrading below `160 kbps` (and under the `150 kbps` `QA-06` stress profile).
   - **Audio-Only → Video:** `20 s` of consecutive good samples (unless user enabled manual Audio-Only), then try lowest simulcast layer.
   - **Audio-Only → Tier 3 Async Messages:** `15 s` with no media after reconnecting starts → show explicit banner directing urgent cases to in-person care and queue messages through the shared `OutboxQueue` interface.
 - **Android Development Build (`apps/mobile`):**

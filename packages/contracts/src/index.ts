@@ -110,6 +110,10 @@ export const ClientWsEventSchema = z.discriminatedUnion('type', [
     consultation_id: z.string().uuid(),
     tier: ConsultationTierSchema,
   }),
+  z.object({
+    type: z.literal('consultation.end'),
+    consultation_id: z.string().uuid(),
+  }),
 ]);
 export type ClientWsEvent = z.infer<typeof ClientWsEventSchema>;
 
@@ -308,7 +312,7 @@ export const DEFAULT_TIER_POLICY = {
   degradeConsecutiveBadSamples: 3,
   maxPacketLossPercent: 4,
   maxRttMs: 250,
-  minAvailableBitrateKbps: 200,
+  minAvailableBitrateKbps: 160,
   upgradeStableDurationMs: 20_000,
   noMediaFallbackTimeoutMs: 15_000,
 } as const;
