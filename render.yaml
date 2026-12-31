@@ -1,0 +1,38 @@
+# Staging on Render. Synthetic data only. Values marked sync: false are typed into the dashboard.
+databases:
+  - name: doc2u-db
+    plan: free
+    postgresMajorVersion: '16'
+    ipAllowList: []
+
+services:
+  - type: web
+    name: doc2u-api
+    runtime: node
+    plan: free
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm turbo run build --filter=@doc2u/api
+    startCommand: pnpm --filter @doc2u/api exec tsx db/migrate.ts && pnpm --filter @doc2u/api start
+    healthCheckPath: /api/v1/health
+    envVars:
+      - { key: NODE_VERSION, value: '22' }
+      - { key: NODE_ENV, value: production }
+      - { key: TRUST_PROXY, value: '1' }
+      - key: DATABASE_ADMIN_URL
+        fromDatabase: { name: doc2u-db, property: connectionString }
+      - { key: DATABASE_URL, sync: false }
+      - { key: APP_DB_PASSWORD, sync: false }
+      - { key: SEED_PASSWORD, sync: false }
+      - { key: MFA_KEY, sync: false }
+      - { key: CORS_ORIGIN, sync: false }
+      - { key: LIVEKIT_URL, sync: false }
+      - { key: LIVEKIT_API_KEY, sync: false }
+      - { key: LIVEKIT_API_SECRET, sync: false }
+
+  - type: web
+    name: doc2u-web
+    runtime: static
+    buildCommand: pnpm install --frozen-lockfile --prod=false && pnpm turbo run build --filter=@doc2u/web
+    staticPublishPath: apps/web/dist
+    envVars:
+      - { key: VITE_API_BASE_URL, sync: false }
+      - { key: VITE_WS_URL, sync: false }
