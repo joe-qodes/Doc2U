@@ -50,6 +50,7 @@ import {
   View,
 } from 'react-native';
 import { getLocalDatabase } from './storage/local-database';
+import { signedIn } from './signed-in';
 
 const API_BASE_URL = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:3000/api/v1';
 const WS_URL = process.env.EXPO_PUBLIC_WS_URL ?? 'ws://10.0.2.2:3000/ws';
@@ -209,12 +210,8 @@ function ActiveRoomMediaView({
     };
   }, [room, tierController, recorder, onAutoTierChange, onTelemetryUpdate]);
 
-  const remoteCameraTrack = tracks.find(
-    (t) => isTrackReference(t) && !t.participant.isLocal,
-  );
-  const localCameraTrack = tracks.find(
-    (t) => isTrackReference(t) && t.participant.isLocal,
-  );
+  const remoteCameraTrack = tracks.find((t) => isTrackReference(t) && !t.participant.isLocal);
+  const localCameraTrack = tracks.find((t) => isTrackReference(t) && t.participant.isLocal);
 
   return (
     <View style={styles.mediaBox}>
@@ -290,11 +287,14 @@ export function App() {
     () =>
       new Doc2UApiClient({
         baseUrl: API_BASE_URL,
-        getAuthHeaders: () => ({
-          'x-dev-user-id': SEED_IDS.PATIENT_A_ID,
-          'x-dev-hospital-id': SEED_IDS.HOSPITAL_A_ID,
-          'x-dev-role': 'PATIENT',
-        }),
+        getAuthHeaders: (): Record<string, string> =>
+          signedIn
+            ? { authorization: `Bearer ${signedIn.token}` }
+            : {
+                'x-dev-user-id': SEED_IDS.PATIENT_A_ID,
+                'x-dev-hospital-id': SEED_IDS.HOSPITAL_A_ID,
+                'x-dev-role': 'PATIENT',
+              },
       }),
     [],
   );
@@ -380,7 +380,9 @@ export function App() {
   function connectWaitingRoom(targetConsultationId: string) {
     clearTimeout(wsRetryRef.current);
     wsRef.current?.close();
-    const ws = new WebSocket(buildWsUrl());
+    const ws = signedIn
+      ? new WebSocket(WS_URL, ['bearer', signedIn.token])
+      : new WebSocket(buildWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -398,9 +400,7 @@ export function App() {
           consultation_id: targetConsultationId,
         }),
       );
-      setCallState((prev) =>
-        prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING',
-      );
+      setCallState((prev) => (prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING'));
     };
 
     ws.onclose = (event) => {
@@ -472,13 +472,10 @@ export function App() {
     [sendTierSignal],
   );
 
-  const handleTelemetryUpdate = useCallback(
-    (snapshot: ParsedRtcSnapshot, summary: Qa06Summary) => {
-      setLatestSnapshot(snapshot);
-      setQaSummary(summary);
-    },
-    [],
-  );
+  const handleTelemetryUpdate = useCallback((snapshot: ParsedRtcSnapshot, summary: Qa06Summary) => {
+    setLatestSnapshot(snapshot);
+    setQaSummary(summary);
+  }, []);
 
   const handleRoomConnectionStateChange = useCallback(
     (state: 'CONNECTED' | 'RECONNECTING') => {
@@ -496,7 +493,7 @@ export function App() {
   async function handleOpenFromSeededAppointment() {
     try {
       const created = await api.createConsultation({
-        appointment_id: SEED_IDS.APPOINTMENT_A_ID,
+        appointment_id: signedIn?.appointmentId ?? SEED_IDS.APPOINTMENT_A_ID,
       });
       setConsultationId(created.id);
       const localTier: ConsultationTier =

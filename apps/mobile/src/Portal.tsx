@@ -1,11 +1,13 @@
 import { randomUUID } from 'expo-crypto';
 import { useCallback, useEffect, useState } from 'react';
+import { App } from './App';
+import { setSignedIn } from './signed-in';
 import { Button, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 const API = process.env.EXPO_PUBLIC_API_BASE_URL ?? 'http://10.0.2.2:3000/api/v1';
 
 // The token stays in memory only: closing the app signs the user out.
-type Session = { token: string; role: string };
+type Session = { token: string; role: string; userId: string };
 type Row = {
   id: string;
   start_at: string;
@@ -36,16 +38,32 @@ export function Portal() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
+  const [inCall, setInCall] = useState(false);
+
+  function join(appointmentId: string) {
+    if (!session) return;
+    setSignedIn({ token: session.token, userId: session.userId, appointmentId });
+    setInCall(true);
+  }
+
+  function leave() {
+    setSignedIn(null);
+    setInCall(false);
+  }
 
   async function signIn() {
     try {
-      const r = await call<{ access_token: string; role: string }>('auth/login', undefined, {
-        method: 'POST',
-        body: JSON.stringify({ email: email.trim(), password }),
-      });
+      const r = await call<{ access_token: string; role: string; user_id: string }>(
+        'auth/login',
+        undefined,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: email.trim(), password }),
+        },
+      );
       setPassword('');
       setMessage('');
-      setSession({ token: r.access_token, role: r.role });
+      setSession({ token: r.access_token, role: r.role, userId: r.user_id });
     } catch (e) {
       setMessage((e as Error).message);
     }
@@ -54,6 +72,15 @@ export function Portal() {
   async function signOut() {
     await call('auth/logout', session?.token, { method: 'POST' }).catch(() => undefined);
     setSession(null);
+  }
+
+  if (inCall) {
+    return (
+      <View style={{ flex: 1 }}>
+        <Button title="Back to appointments" onPress={leave} />
+        <App />
+      </View>
+    );
   }
 
   return (
@@ -81,7 +108,7 @@ export function Portal() {
       ) : (
         <>
           <Button title="Sign out" onPress={signOut} />
-          {session.role === 'PATIENT' && <Patient token={session.token} />}
+          {session.role === 'PATIENT' && <Patient token={session.token} onJoin={join} />}
           {session.role === 'CLINICIAN' && <Queue token={session.token} />}
           {!['PATIENT', 'CLINICIAN'].includes(session.role) && (
             <Text>No screens for this role yet.</Text>
@@ -92,7 +119,7 @@ export function Portal() {
   );
 }
 
-function Patient({ token }: { token: string }) {
+function Patient({ token, onJoin }: { token: string; onJoin: (id: string) => void }) {
   const [slots, setSlots] = useState<Row[]>([]);
   const [mine, setMine] = useState<Row[]>([]);
   const [message, setMessage] = useState('');
@@ -150,6 +177,7 @@ function Patient({ token }: { token: string }) {
           <Text>
             {when(a.start_at)} ({a.status})
           </Text>
+          {a.status === 'BOOKED' && <Button title="Join call" onPress={() => onJoin(a.id)} />}
           {a.status === 'BOOKED' && (
             <Button
               title="Cancel"
