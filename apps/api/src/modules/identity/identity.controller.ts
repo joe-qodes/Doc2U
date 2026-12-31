@@ -10,7 +10,7 @@ const dummy = hash('not-a-real-password');
 export class IdentityController {
   @Post('login')
   @HttpCode(200)
-  async login(@Body() b: { email?: string; password?: string }) {
+  async login(@Body() b: { email?: string; password?: string; platform?: string }) {
     if (typeof b?.email !== 'string' || typeof b?.password !== 'string')
       throw fail(401, 'UNAUTHORIZED');
     return db().transaction(async (tx) => {
@@ -27,9 +27,13 @@ export class IdentityController {
       );
       if (!m) throw fail(401, 'UNAUTHORIZED');
       const token = randomBytes(32).toString('base64url');
-      await tx.execute(
-        sql`insert into sessions values (${sha(token)},${u.id},${m.id},${m.hospital_id},now()+interval '8 hours')`,
+      const platform = b.platform === 'ANDROID' ? 'ANDROID' : 'WEB';
+      const [device] = await rows(
+        tx,
+        sql`insert into devices(user_id,platform) values (${u.id},${platform}) returning id`,
       );
+      await tx.execute(sql`insert into sessions(token_hash,user_id,membership_id,hospital_id,expires_at,device_id)
+        values (${sha(token)},${u.id},${m.id},${m.hospital_id},now()+interval '8 hours',${device.id})`);
       return { access_token: token, role: m.role, user_id: u.id };
     });
   }
