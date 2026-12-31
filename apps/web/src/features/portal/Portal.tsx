@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { API_BASE_URL } from '../../dev-session';
+import { App } from '../../App';
+import { API_BASE_URL, setSignedIn } from '../../dev-session';
 import { createPharmacistDesk } from '../prescriptions/compose';
 import { PharmacistScreen } from '../prescriptions/PharmacistScreen';
 
 // The token lives in memory only: a reload signs the user out, and nothing is written to storage.
-type Session = { token: string; role: string };
+type Session = { token: string; role: string; userId: string };
 type Row = {
   id: string;
   start_at: string;
@@ -37,17 +38,34 @@ async function call<T>(path: string, token?: string, init: RequestInit = {}): Pr
 export function Portal() {
   const [session, setSession] = useState<Session | null>(null);
   const [error, setError] = useState('');
+  const [inCall, setInCall] = useState(false);
+
+  function join(appointmentId: string) {
+    if (!session) return;
+    const role = session.role === 'CLINICIAN' ? 'CLINICIAN' : 'PATIENT';
+    setSignedIn({ token: session.token, role, userId: session.userId, appointmentId });
+    setInCall(true);
+  }
+
+  function leave() {
+    setSignedIn(null);
+    setInCall(false);
+  }
 
   async function signIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     try {
-      const r = await call<{ access_token: string; role: string }>('auth/login', undefined, {
-        method: 'POST',
-        body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
-      });
+      const r = await call<{ access_token: string; role: string; user_id: string }>(
+        'auth/login',
+        undefined,
+        {
+          method: 'POST',
+          body: JSON.stringify({ email: form.get('email'), password: form.get('password') }),
+        },
+      );
       setError('');
-      setSession({ token: r.access_token, role: r.role });
+      setSession({ token: r.access_token, role: r.role, userId: r.user_id });
     } catch (e) {
       setError((e as Error).message);
     }
@@ -56,6 +74,15 @@ export function Portal() {
   async function signOut() {
     await call('auth/logout', session?.token, { method: 'POST' }).catch(() => undefined);
     setSession(null);
+  }
+
+  if (inCall) {
+    return (
+      <>
+        <button onClick={leave}>Back to appointments</button>
+        <App />
+      </>
+    );
   }
 
   return (
@@ -76,10 +103,12 @@ export function Portal() {
       ) : (
         <>
           <button onClick={signOut}>Sign out</button>
-          {session.role === 'PATIENT' && <Patient token={session.token} />}
-          {session.role === 'CLINICIAN' && <Queue token={session.token} />}
+          {session.role === 'PATIENT' && <Patient token={session.token} onJoin={join} />}
+          {session.role === 'CLINICIAN' && <Queue token={session.token} onJoin={join} />}
           {session.role === 'PHARMACIST' && <Pharmacist token={session.token} />}
-          {!['PATIENT', 'CLINICIAN', 'PHARMACIST'].includes(session.role) && <p>No screens for this role yet.</p>}
+          {!['PATIENT', 'CLINICIAN', 'PHARMACIST'].includes(session.role) && (
+            <p>No screens for this role yet.</p>
+          )}
         </>
       )}
     </main>
@@ -91,7 +120,9 @@ function Pharmacist({ token }: { token: string }) {
   return <PharmacistScreen desk={desk} />;
 }
 
-function Patient({ token }: { token: string }) {
+type Join = (appointmentId: string) => void;
+
+function Patient({ token, onJoin }: { token: string; onJoin: Join }) {
   const [slots, setSlots] = useState<Row[]>([]);
   const [mine, setMine] = useState<Row[]>([]);
   const [message, setMessage] = useState('');
@@ -151,6 +182,7 @@ function Patient({ token }: { token: string }) {
         {mine.map((a) => (
           <li key={a.id}>
             {when(a.start_at)} ({a.status}){' '}
+            {a.status === 'BOOKED' && <button onClick={() => onJoin(a.id)}>Join call</button>}{' '}
             {a.status === 'BOOKED' && (
               <button
                 disabled={busy}
@@ -171,7 +203,7 @@ function Patient({ token }: { token: string }) {
   );
 }
 
-function Queue({ token }: { token: string }) {
+function Queue({ token, onJoin }: { token: string; onJoin: Join }) {
   const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [rows, setRows] = useState<Row[]>([]);
   const [message, setMessage] = useState('');
@@ -205,7 +237,8 @@ function Queue({ token }: { token: string }) {
       <ul>
         {rows.map((r) => (
           <li key={r.id}>
-            {when(r.start_at)}: patient {r.patient_number}
+            {when(r.start_at)}: patient {r.patient_number}{' '}
+            <button onClick={() => onJoin(r.id)}>Join call</button>
           </li>
         ))}
       </ul>
