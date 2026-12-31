@@ -37,6 +37,7 @@ export function Portal() {
   const [session, setSession] = useState<Session | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [code, setCode] = useState('');
   const [message, setMessage] = useState('');
   const [inCall, setInCall] = useState(false);
 
@@ -58,7 +59,12 @@ export function Portal() {
         undefined,
         {
           method: 'POST',
-          body: JSON.stringify({ email: email.trim(), password, platform: 'ANDROID' }),
+          body: JSON.stringify({
+            email: email.trim(),
+            password,
+            platform: 'ANDROID',
+            code: code || undefined,
+          }),
         },
       );
       setPassword('');
@@ -101,6 +107,13 @@ export function Portal() {
             value={password}
             onChangeText={setPassword}
             secureTextEntry
+          />
+          <TextInput
+            style={styles.input}
+            placeholder="Authenticator code (if turned on)"
+            value={code}
+            onChangeText={setCode}
+            keyboardType="number-pad"
           />
           <Button title="Sign in" onPress={signIn} />
           <Text>{message}</Text>

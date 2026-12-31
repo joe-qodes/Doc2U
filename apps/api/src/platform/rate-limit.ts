@@ -19,4 +19,5 @@ export function applyLimits(app: NestExpressApplication) {
         .json({ code: 'RATE_LIMITED', message: 'Try again in a minute', request_id: randomUUID() });
     next();
   });
+  return () => hits.clear(); // lets tests start a fresh window
 }
