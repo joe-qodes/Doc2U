@@ -37,7 +37,7 @@ export class NotesController {
   @Get(':id')
   getNote(@Req() req: AuthenticatedRequest, @Param('id') id: string): Promise<Note> {
     const actor = req.actor!;
-    return this.transactions.run(actor, (tx) => this.notes.getNote(tx, actor, id));
+    return this.transactions.read(actor, (tx) => this.notes.getNote(tx, actor, id));
   }
 
   @Patch(':id')
