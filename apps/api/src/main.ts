@@ -23,6 +23,8 @@ async function bootstrap() {
     bodyParser: false,
     rawBody: true,
   });
+  // Behind a host's proxy, use the caller's address so everyone does not share one rate limit.
+  if (process.env.TRUST_PROXY) app.set('trust proxy', Number(process.env.TRUST_PROXY));
   applyLimits(app);
   app.useBodyParser('urlencoded', { limit: '256kb', extended: true });
 
