@@ -157,6 +157,19 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
     assert.equal((await firstEvent('forged')).code, 'UNAUTHORIZED');
   });
 
+  test('TM-10: a revoked device is signed out at once', async () => {
+    const lost = await login('patient@b.test');
+    const kept = await login('patient@b.test');
+    const stranger = await login('patient@a.test');
+    const list = (await call('GET', 'devices', lost)).body;
+    const lostId = list.find((d: any) => d.current).id;
+    assert.equal((await call('DELETE', `devices/${lostId}`, stranger)).status, 404);
+    assert.equal((await call('GET', 'slots', lost)).status, 200);
+    assert.equal((await call('DELETE', `devices/${lostId}`, kept)).status, 204);
+    assert.equal((await call('GET', 'slots', lost)).status, 401);
+    assert.equal((await call('GET', 'slots', kept)).status, 200);
+  });
+
   test('TM-08: oversized and flooded requests are refused', async () => {
     assert.equal(
       (await call('POST', 'auth/login', undefined, { email: 'x'.repeat(300_000) })).status,
