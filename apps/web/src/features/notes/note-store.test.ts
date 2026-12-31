@@ -1,9 +1,9 @@
 import 'fake-indexeddb/auto';
-import type { Note, SyncBatchRequest, SyncOperationResult } from '@doc2u/contracts';
+import type { Note, NoteAddendum, SyncBatchRequest, SyncOperationResult } from '@doc2u/contracts';
 import { SyncEngine, type SyncTransport } from '@doc2u/sync-core';
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { NoteDb } from './note-db';
-import { NoteStore, StaleDraftError } from './note-store';
+import { NoteStore, SignedNoteError, StaleDraftError } from './note-store';
 import { Vault, WrongPinError, type VaultRecord } from './vault';
 
 const consultationId = '44444444-4444-4444-8444-444444444444';
@@ -35,11 +35,22 @@ const serverNote = (body: string, version: number): Note => ({
   body,
   version,
   updated_at: '2026-12-23T10:00:00.000Z',
+  signed_at: null,
+  addenda: [],
 });
-const change = (body: string, version: number) => ({
-  resource_type: 'NOTE' as const,
-  note: serverNote(body, version),
-});
+const changeOf = (note: Note) => ({ resource_type: 'NOTE' as const, note });
+const change = (body: string, version: number) => changeOf(serverNote(body, version));
+
+/** Everything in the database as text, with binary fields decoded. */
+async function dumpDatabase(): Promise<string> {
+  const rows = [...(await db.notes.toArray()), ...(await db.outbox.toArray())];
+  const decoder = new TextDecoder();
+  return JSON.stringify(rows, (_key, value: unknown) =>
+    value instanceof ArrayBuffer || ArrayBuffer.isView(value)
+      ? decoder.decode(value as ArrayBuffer)
+      : value,
+  );
+}
 
 const claimOne = async () => (await store.claimDispatchable(Date.now()))[0]!;
 const status = async () => (await store.listSummaries())[0]?.sync;
@@ -61,13 +72,7 @@ describe('Vault', () => {
 describe('NoteStore', () => {
   it('stores no readable clinical text', async () => {
     await save('malaria suspected', 0);
-    const rows = [...(await db.notes.toArray()), ...(await db.outbox.toArray())];
-    const decoder = new TextDecoder();
-    const dump = JSON.stringify(rows, (_key, value: unknown) =>
-      value instanceof ArrayBuffer || ArrayBuffer.isView(value)
-        ? decoder.decode(value as ArrayBuffer)
-        : value,
-    );
+    const dump = await dumpDatabase();
     expect(dump).toContain(noteId);
     expect(dump).not.toContain('malaria');
     expect((await store.openNote(noteId))?.body).toBe('malaria suspected');
@@ -156,6 +161,77 @@ describe('NoteStore', () => {
     const next = await claimOne();
     expect(next.operation_id).not.toBe(sent.operation_id);
     expect(await db.outbox.count()).toBe(1);
+  });
+
+  const signedNote = (body: string, version: number, addenda: NoteAddendum[] = []): Note => ({
+    ...serverNote(body, version),
+    status: 'SIGNED',
+    signed_at: '2026-12-23T11:00:00.000Z',
+    addenda,
+  });
+  const addendum = (id: string, body: string): NoteAddendum => ({
+    id,
+    author_id: noteId,
+    body,
+    created_at: '2026-12-23T12:00:00.000Z',
+  });
+
+  it('never edits a signed note', async () => {
+    await store.applyServerNote(signedNote('final', 2));
+    const { revision, signed } = (await store.openNote(noteId))!;
+    expect(signed).toMatchObject({ addenda: [] });
+    await expect(save('tampered', revision)).rejects.toBeInstanceOf(SignedNoteError);
+    expect((await store.openNote(noteId))?.body).toBe('final');
+    expect(await db.outbox.count()).toBe(0);
+  });
+
+  it('keeps offline text as an addendum when the note was signed elsewhere', async () => {
+    const revision = await save('mine', 0);
+    const sent = await claimOne();
+    await store.settle(sent, {
+      outcome: 'CONFLICT',
+      operation_id: sent.operation_id,
+      current: signedNote('signed text', 3),
+    });
+    const merge = { id: noteId, consultationId, body: 'merged', basedOnRevision: revision };
+    await expect(store.resolveConflict({ ...merge, seenVersion: 3 })).rejects.toBeInstanceOf(
+      SignedNoteError,
+    );
+    await store.acceptSignedCopy(noteId, 3);
+    expect(await store.openNote(noteId)).toMatchObject({
+      body: 'signed text',
+      version: 3,
+      signed: { addenda: [] },
+      addendum: { text: 'mine' },
+      conflict: null,
+    });
+    expect(await store.claimDispatchable(Date.now())).toEqual([]);
+  });
+
+  it('keeps an unsent addendum until the server has it, even if the reply was lost', async () => {
+    await store.applyServerNote(signedNote('final', 2));
+    const id = (await store.saveAddendumDraft(noteId, 'late result', null))!;
+    await expect(store.saveAddendumDraft(noteId, 'other tab', null)).rejects.toBeInstanceOf(
+      StaleDraftError,
+    );
+
+    const other = addendum(consultationId, 'from another device');
+    await store.applyChanges([changeOf(signedNote('final', 3, [other]))], 'c1');
+    expect((await store.openNote(noteId))?.addendum).toEqual({ id, text: 'late result' });
+
+    const mine = addendum(id, 'late result');
+    await store.applyChanges([changeOf(signedNote('final', 4, [other, mine]))], 'c2');
+    expect(await store.openNote(noteId)).toMatchObject({
+      addendum: null,
+      signed: { addenda: [other, mine] },
+    });
+  });
+
+  it('stores no readable addendum text', async () => {
+    await store.applyServerNote(signedNote('final', 2, [addendum(noteId, 'malaria confirmed')]));
+    await store.saveAddendumDraft(noteId, 'malaria treated', null);
+    expect(await dumpDatabase()).toContain(noteId);
+    expect(await dumpDatabase()).not.toContain('malaria');
   });
 
   it('reuses the operation_id when the reply is lost, even after another edit', async () => {

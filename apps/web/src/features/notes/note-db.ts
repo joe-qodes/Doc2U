@@ -3,6 +3,13 @@ import type { OutboxEntry } from '@doc2u/sync-core';
 import { Dexie, type Table } from 'dexie';
 import type { Sealed, VaultRecord } from './vault';
 
+/** Set once the note is signed. Its text can no longer change. */
+export interface SignedPart {
+  at_ms: number;
+  /** NoteAddendum[] as JSON. */
+  addenda: Sealed;
+}
+
 export interface NoteRow {
   id: string;
   consultation_id: string;
@@ -14,7 +21,10 @@ export interface NoteRow {
   updated_at_ms: number;
   body: Sealed;
   /** The server's copy, kept beside ours until the user merges them. */
-  conflict?: { version: number; body: Sealed };
+  conflict?: { version: number; body: Sealed; signed?: SignedPart };
+  signed?: SignedPart;
+  /** Unsent addendum. The id changes with the text and becomes the request's Idempotency-Key. */
+  addendum?: { id: string; body: Sealed };
 }
 
 export type OutboxRow = OutboxEntry & { payload: Sealed; error?: string };

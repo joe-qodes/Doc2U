@@ -8,7 +8,12 @@ export interface AuditEvent {
   id: string;
   hospital_id: string;
   actor_id: string;
-  action: 'NOTE_CREATED' | 'NOTE_UPDATED' | 'NOTE_UPDATE_CONFLICT';
+  action:
+    | 'NOTE_CREATED'
+    | 'NOTE_UPDATED'
+    | 'NOTE_UPDATE_CONFLICT'
+    | 'NOTE_SIGNED'
+    | 'NOTE_ADDENDUM_ADDED';
   resource_id: string;
   resource_version: number;
   created_at: string;

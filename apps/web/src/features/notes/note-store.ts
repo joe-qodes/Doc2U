@@ -1,7 +1,13 @@
-import type { NoteDraftPayload, SyncChange, SyncOperationResult } from '@doc2u/contracts';
+import type {
+  Note,
+  NoteAddendum,
+  NoteDraftPayload,
+  SyncChange,
+  SyncOperationResult,
+} from '@doc2u/contracts';
 import { planEdit, selectDispatchable, type OutboxRecord, type SyncStore } from '@doc2u/sync-core';
-import type { NoteDb, NoteRow, OutboxRow } from './note-db';
-import type { Vault } from './vault';
+import type { NoteDb, NoteRow, OutboxRow, SignedPart } from './note-db';
+import type { Sealed, Vault } from './vault';
 
 export type NoteSyncStatus = 'SAVED_ON_DEVICE' | 'SYNCING' | 'SYNCED' | 'CONFLICT' | 'REJECTED';
 
@@ -12,16 +18,31 @@ export interface NoteSummary {
   revision: number;
   updatedAtMs: number;
   sync: NoteSyncStatus;
+  signed: boolean;
+  hasAddendumDraft: boolean;
   conflictVersion: number | null;
   error: string | null;
+}
+
+export interface SignedContent {
+  atMs: number;
+  addenda: NoteAddendum[];
+}
+
+export interface AddendumDraft {
+  id: string;
+  text: string;
 }
 
 export interface OpenedNote {
   id: string;
   consultationId: string;
   body: string;
+  version: number;
   revision: number;
-  conflict: { version: number; body: string } | null;
+  signed: SignedContent | null;
+  addendum: AddendumDraft | null;
+  conflict: { version: number; body: string; signed: boolean } | null;
 }
 
 export interface SaveDraftInput {
@@ -38,6 +59,19 @@ export class StaleDraftError extends Error {
     super('This draft was changed somewhere else');
     this.name = 'StaleDraftError';
   }
+}
+
+export class SignedNoteError extends Error {
+  constructor() {
+    super('This note is signed and can no longer be edited');
+    this.name = 'SignedNoteError';
+  }
+}
+
+interface SealedServerCopy {
+  note: Note;
+  body: Sealed;
+  signed?: SignedPart;
 }
 
 /**
@@ -69,11 +103,27 @@ export class NoteStore implements SyncStore {
       id,
       consultationId: row.consultation_id,
       body: await this.vault.open(noteContext(id), row.body),
+      version: row.version,
       revision: row.revision,
+      signed: row.signed
+        ? {
+            atMs: row.signed.at_ms,
+            addenda: JSON.parse(
+              await this.vault.open(addendaContext(id), row.signed.addenda),
+            ) as NoteAddendum[],
+          }
+        : null,
+      addendum: row.addendum
+        ? {
+            id: row.addendum.id,
+            text: await this.vault.open(addendumDraftContext(id), row.addendum.body),
+          }
+        : null,
       conflict: row.conflict
         ? {
             version: row.conflict.version,
             body: await this.vault.open(noteContext(id), row.conflict.body),
+            signed: row.conflict.signed !== undefined,
           }
         : null,
     };
@@ -94,8 +144,61 @@ export class NoteStore implements SyncStore {
       if (row?.revision !== input.basedOnRevision || row.conflict?.version !== input.seenVersion) {
         throw new StaleDraftError();
       }
+      if (row.conflict.signed) throw new SignedNoteError();
       return { baseVersion: input.seenVersion, conflict: undefined };
     });
+  }
+
+  /**
+   * Saves the unsent addendum, or removes it when `text` is blank. Returns the new draft's id.
+   * `basedOnId` is the draft the text was typed on, so two tabs cannot overwrite each other.
+   */
+  async saveAddendumDraft(
+    noteId: string,
+    text: string,
+    basedOnId: string | null,
+  ): Promise<string | null> {
+    const next = await this.sealAddendumDraft(noteId, text);
+    const { notes } = this.db;
+    await this.db.transaction('rw', notes, async () => {
+      const row = await notes.get(noteId);
+      if (!row || (row.addendum?.id ?? null) !== basedOnId) throw new StaleDraftError();
+      await notes.update(noteId, { addendum: next });
+    });
+    return next?.id ?? null;
+  }
+
+  /** Takes the signed server copy and keeps the user's own text as an addendum draft. */
+  async acceptSignedCopy(noteId: string, seenVersion: number): Promise<void> {
+    const mine = await this.openNote(noteId);
+    if (!mine) return;
+    const { notes } = this.db;
+    const kept = [mine.addendum?.text, mine.body].filter((text) => text?.trim()).join('\n\n');
+    const draft = await this.sealAddendumDraft(noteId, kept);
+    await this.db.transaction('rw', notes, async () => {
+      const row = await notes.get(noteId);
+      if (!row?.conflict?.signed) throw new StaleDraftError();
+      if (row.revision !== mine.revision || row.conflict.version !== seenVersion) {
+        throw new StaleDraftError();
+      }
+      if ((row.addendum?.id ?? null) !== (mine.addendum?.id ?? null)) throw new StaleDraftError();
+      const { conflict, addendum: _old, ...rest } = row;
+      await notes.put({
+        ...rest,
+        ...conflict,
+        status: 'SIGNED',
+        revision: row.revision + 1,
+        ...(draft && { addendum: draft }),
+      });
+    });
+  }
+
+  private async sealAddendumDraft(noteId: string, text: string): Promise<NoteRow['addendum']> {
+    if (text.trim() === '') return undefined;
+    return {
+      id: crypto.randomUUID(),
+      body: await this.vault.seal(addendumDraftContext(noteId), text),
+    };
   }
 
   private async write(
@@ -118,6 +221,7 @@ export class NoteStore implements SyncStore {
 
     return this.db.transaction('rw', notes, outbox, async () => {
       const row = await notes.get(input.id);
+      if (row?.signed) throw new SignedNoteError();
       const { baseVersion, conflict } = decide(row);
       const revision = (row?.revision ?? 0) + 1;
       await notes.put({
@@ -129,6 +233,7 @@ export class NoteStore implements SyncStore {
         updated_at_ms: now,
         body: sealedBody,
         ...(conflict && { conflict }),
+        ...(row?.addendum && { addendum: row.addendum }),
       });
       if (!conflict) {
         const plan = planEdit(await outbox.where('resource_id').equals(input.id).toArray(), {
@@ -176,10 +281,7 @@ export class NoteStore implements SyncStore {
   async settle(operation: OutboxRecord, result: SyncOperationResult): Promise<void> {
     const { notes, outbox } = this.db;
     const noteId = operation.resource_id;
-    const theirs =
-      result.outcome === 'CONFLICT'
-        ? await this.vault.seal(noteContext(noteId), result.current.body)
-        : null;
+    const theirs = result.outcome === 'CONFLICT' ? await this.sealServerCopy(result.current) : null;
 
     await this.db.transaction('rw', notes, outbox, async () => {
       const sameNote = outbox.where('resource_id').equals(noteId);
@@ -194,10 +296,7 @@ export class NoteStore implements SyncStore {
         case 'CONFLICT':
           // The note row still holds the user's newest text, so no operation is needed.
           await sameNote.delete();
-          await notes.update(noteId, {
-            status: result.current.status,
-            conflict: { version: result.current.version, body: theirs! },
-          });
+          await notes.update(noteId, { conflict: asConflict(theirs!) });
           break;
         case 'REJECTED':
           await outbox.update(operation.operation_id, {
@@ -225,42 +324,64 @@ export class NoteStore implements SyncStore {
   }
 
   async applyChanges(changes: SyncChange[], nextCursor: string): Promise<void> {
-    const incoming = await Promise.all(
-      changes.map(async ({ note }) => ({
-        note,
-        body: await this.vault.seal(noteContext(note.id), note.body),
-      })),
-    );
+    const incoming = await Promise.all(changes.map(({ note }) => this.sealServerCopy(note)));
     const { notes, outbox, meta } = this.db;
     await this.db.transaction('rw', notes, outbox, meta, async () => {
-      for (const { note, body } of incoming) {
-        const local = await notes.get(note.id);
-        if (local?.conflict) {
-          if (note.version > local.conflict.version) {
-            await notes.update(note.id, { conflict: { version: note.version, body } });
-          }
-          continue;
-        }
-        // Unsent edits win locally. Sending them will report the conflict.
-        if ((await outbox.where('resource_id').equals(note.id).count()) > 0) continue;
-        if (local && local.version >= note.version) continue;
-        await notes.put({
-          id: note.id,
-          consultation_id: note.consultation_id,
-          status: note.status,
-          version: note.version,
-          revision: (local?.revision ?? 0) + 1,
-          updated_at_ms: Date.parse(note.updated_at),
-          body,
-        });
-      }
+      for (const copy of incoming) await this.takeServerCopy(copy);
       await meta.put({ key: 'cursor', value: nextCursor });
     });
+  }
+
+  /** Stores the server's reply to a direct request, by the same rules as a pull. */
+  async applyServerNote(note: Note): Promise<void> {
+    const copy = await this.sealServerCopy(note);
+    const { notes, outbox } = this.db;
+    await this.db.transaction('rw', notes, outbox, () => this.takeServerCopy(copy));
+  }
+
+  /** Runs inside the caller's transaction. */
+  private async takeServerCopy(copy: SealedServerCopy): Promise<void> {
+    const { notes, outbox } = this.db;
+    const { note } = copy;
+    const local = await notes.get(note.id);
+    if (local?.conflict) {
+      if (note.version > local.conflict.version) {
+        await notes.update(note.id, { conflict: asConflict(copy) });
+      }
+      return;
+    }
+    // Unsent edits win locally. Sending them will report the conflict.
+    if ((await outbox.where('resource_id').equals(note.id).count()) > 0) return;
+    if (local && local.version >= note.version) return;
+    const draft = local?.addendum;
+    const delivered = note.addenda.some((addendum) => addendum.id === draft?.id);
+    await notes.put({
+      id: note.id,
+      consultation_id: note.consultation_id,
+      status: note.status,
+      version: note.version,
+      revision: (local?.revision ?? 0) + 1,
+      updated_at_ms: Date.parse(note.updated_at),
+      body: copy.body,
+      ...(copy.signed && { signed: copy.signed }),
+      ...(draft && !delivered && { addendum: draft }),
+    });
+  }
+
+  private async sealServerCopy(note: Note): Promise<SealedServerCopy> {
+    const body = await this.vault.seal(noteContext(note.id), note.body);
+    if (note.signed_at === null) return { note, body };
+    const addenda = await this.vault.seal(addendaContext(note.id), JSON.stringify(note.addenda));
+    return { note, body, signed: { at_ms: Date.parse(note.signed_at), addenda } };
   }
 
   async recordSuccessfulSync(nowMs: number): Promise<void> {
     await this.db.meta.put({ key: 'lastSyncAt', value: nowMs });
   }
+}
+
+function asConflict({ note, body, signed }: SealedServerCopy): NonNullable<NoteRow['conflict']> {
+  return { version: note.version, body, ...(signed && { signed }) };
 }
 
 function summarise(row: NoteRow, operations: readonly OutboxRow[]): NoteSummary {
@@ -277,10 +398,14 @@ function summarise(row: NoteRow, operations: readonly OutboxRow[]): NoteSummary 
     revision: row.revision,
     updatedAtMs: row.updated_at_ms,
     sync,
+    signed: row.signed !== undefined,
+    hasAddendumDraft: row.addendum !== undefined,
     conflictVersion: row.conflict?.version ?? null,
     error: rejected?.error ?? null,
   };
 }
 
 const noteContext = (id: string) => `note:${id}`;
+const addendaContext = (id: string) => `addenda:${id}`;
+const addendumDraftContext = (id: string) => `addendum-draft:${id}`;
 const outboxContext = (id: string) => `outbox:${id}`;

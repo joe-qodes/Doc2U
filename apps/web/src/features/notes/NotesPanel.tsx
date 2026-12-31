@@ -1,8 +1,10 @@
 import { NOTE_BODY_MAX_LENGTH } from '@doc2u/contracts';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { ConflictView } from './ConflictView';
+import { formatTime } from './format-time';
 import type { NoteSummary, NoteSyncStatus } from './note-store';
 import type { EditorState, NotesWorkspace, WorkspaceState } from './notes-workspace';
+import { SignedConflictView, SignedNoteView } from './SignedNoteView';
 
 const STATUS: Record<NoteSyncStatus, { label: string; color: string }> = {
   SAVED_ON_DEVICE: { label: 'Saved on device', color: '#92400e' },
@@ -28,11 +30,17 @@ export function NotesPanel({ workspace, consultationId }: Props) {
     const onVisibilityChange = () => {
       // Phones may end a hidden page without warning, so save first.
       if (document.visibilityState === 'hidden') void workspace.flush();
-      else void workspace.syncNow();
+      // Timers may not run in a hidden page, so check the time away before showing anything.
+      else void workspace.checkIdle().then(() => workspace.syncNow());
     };
+    const onActivity = () => workspace.noteActivity();
+    window.addEventListener('pointerdown', onActivity);
+    window.addEventListener('keydown', onActivity);
     window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('keydown', onActivity);
       window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibilityChange);
     };
@@ -68,13 +76,22 @@ function PanelBody({ workspace, state, consultationId }: Props & { state: Worksp
       );
     case 'LOCKED':
       return (
-        <PinForm
-          key="unlock"
-          hint="Enter your PIN to open the notes on this device."
-          action="Unlock"
-          autoComplete="current-password"
-          onSubmit={(pin) => workspace.unlock(pin)}
-        />
+        <>
+          <PinForm
+            key="unlock"
+            hint="Enter your PIN to open the notes on this device."
+            action="Unlock"
+            autoComplete="current-password"
+            onSubmit={(pin) => workspace.unlock(pin)}
+          />
+          <SignOut workspace={workspace} label="Forgot PIN? Sign out" />
+        </>
+      );
+    case 'CLOSED':
+      return (
+        <button type="button" onClick={() => window.location.reload()}>
+          Reload
+        </button>
       );
     case 'UNLOCKED':
       return (
@@ -91,6 +108,7 @@ function PanelBody({ workspace, state, consultationId }: Props & { state: Worksp
             <button type="button" onClick={() => void workspace.lock()}>
               Lock notes
             </button>
+            <SignOut workspace={workspace} label="Sign out" />
           </div>
           <NoteList
             notes={state.notes}
@@ -108,6 +126,38 @@ function PanelBody({ workspace, state, consultationId }: Props & { state: Worksp
         </>
       );
   }
+}
+
+/** Asks first, because work the server does not have would be lost for good. */
+function SignOut({ workspace, label }: { workspace: NotesWorkspace; label: string }) {
+  const [unsent, setUnsent] = useState<number | null>(null);
+
+  if (unsent === null) {
+    return (
+      <button type="button" onClick={() => void workspace.countUnsent().then(setUnsent)}>
+        {label}
+      </button>
+    );
+  }
+  return (
+    <div role="group" aria-label="Confirm sign out">
+      <p>
+        This removes all notes from this device.{' '}
+        {unsent > 0 && (
+          <strong>
+            {unsent} {unsent === 1 ? 'note has' : 'notes have'} changes the server does not have.
+            They will be lost.
+          </strong>
+        )}
+      </p>
+      <button type="button" onClick={() => void workspace.signOut()}>
+        {unsent > 0 ? 'Sign out and lose changes' : 'Sign out and remove notes'}
+      </button>{' '}
+      <button type="button" onClick={() => setUnsent(null)}>
+        Cancel
+      </button>
+    </div>
+  );
 }
 
 function PinForm(props: {
@@ -176,7 +226,9 @@ function NoteList(props: {
             style={{ width: '100%', textAlign: 'left', padding: 8 }}
           >
             Note {note.id.slice(0, 8)}, {formatTime(note.updatedAtMs)}{' '}
+            {note.signed && <strong>Signed </strong>}
             <SyncBadge status={note.sync} />
+            {note.hasAddendumDraft && ' Addendum not sent'}
           </button>
         </li>
       ))}
@@ -190,6 +242,17 @@ function NoteEditor(props: {
   workspace: NotesWorkspace;
 }) {
   const { editor, summary, workspace } = props;
+  const [confirming, setConfirming] = useState(false);
+
+  if (editor.conflict?.signed) {
+    return (
+      <SignedConflictView
+        mine={editor.text}
+        signed={editor.conflict.theirs}
+        onKeep={() => void workspace.keepMineAsAddendum()}
+      />
+    );
+  }
   if (editor.conflict) {
     return (
       <ConflictView
@@ -201,6 +264,29 @@ function NoteEditor(props: {
       />
     );
   }
+  if (editor.signed) {
+    return (
+      <SignedNoteView
+        text={editor.text}
+        signedAtMs={editor.signed.atMs}
+        addenda={editor.signed.addenda}
+        addendumText={editor.addendum?.text ?? ''}
+        busy={editor.busy}
+        onEditAddendum={(text) => workspace.editAddendum(text)}
+        onBlur={() => void workspace.flush()}
+        onSend={() => void workspace.sendAddendum()}
+        status={
+          <p role="status" data-testid="editor-status">
+            {editor.save === 'SAVING' && 'Saving…'}
+            {editor.save === 'FAILED' && 'Not saved'}
+            {editor.save === 'SAVED' &&
+              editor.addendum?.text.trim() &&
+              'Saved on device. Not added to the note yet.'}
+          </p>
+        }
+      />
+    );
+  }
   return (
     <div>
       <label>
@@ -209,6 +295,7 @@ function NoteEditor(props: {
           value={editor.text}
           rows={8}
           maxLength={NOTE_BODY_MAX_LENGTH}
+          disabled={editor.busy}
           onChange={(e) => workspace.edit(e.target.value)}
           onBlur={() => void workspace.flush()}
           style={{ width: '100%', boxSizing: 'border-box', padding: 8, marginTop: 4 }}
@@ -220,6 +307,31 @@ function NoteEditor(props: {
         {editor.save === 'SAVED' && summary && <SyncBadge status={summary.sync} />}
         {summary?.error && ` ${summary.error}. Your text is still on this device.`}
       </p>
+      {confirming ? (
+        <div role="group" aria-label="Confirm signing">
+          <p>A signed note cannot be changed. You can only add to it.</p>
+          <button
+            type="button"
+            onClick={() => {
+              setConfirming(false);
+              void workspace.signNote();
+            }}
+          >
+            Sign permanently
+          </button>{' '}
+          <button type="button" onClick={() => setConfirming(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          disabled={editor.busy || editor.text.trim() === ''}
+          onClick={() => setConfirming(true)}
+        >
+          {editor.busy ? 'Please wait…' : 'Sign note'}
+        </button>
+      )}
     </div>
   );
 }
@@ -227,13 +339,4 @@ function NoteEditor(props: {
 function SyncBadge({ status }: { status: NoteSyncStatus }) {
   const { label, color } = STATUS[status];
   return <strong style={{ color }}>{label}</strong>;
-}
-
-/** Stored in UTC, shown in Ghana time whatever the device is set to. */
-function formatTime(ms: number): string {
-  return new Date(ms).toLocaleString('en-GH', {
-    timeZone: 'Africa/Accra',
-    dateStyle: 'medium',
-    timeStyle: 'short',
-  });
 }
