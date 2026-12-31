@@ -11,7 +11,7 @@ export const db = () => {
   return (client ??= drizzle(process.env.DATABASE_URL));
 };
 export type Tx = Parameters<Parameters<ReturnType<typeof drizzle>['transaction']>[0]>[0];
-export type Ctx = { userId: string; hospitalId: string; role: string };
+export type Ctx = { userId: string; hospitalId: string; role: string; deviceId?: string };
 
 export const fail = (status: number, code: string) =>
   new HttpException({ code, message: code, request_id: randomUUID() }, status);
@@ -35,7 +35,8 @@ export const sessionActor = (token: string): Promise<Ctx | null> =>
     const [s] = await rows(
       tx,
       sql`select s.* from sessions s join users u on u.id=s.user_id and u.status='ACTIVE'
-        where s.token_hash=${sha(token)} and s.expires_at>now()`,
+        left join devices d on d.id=s.device_id
+        where d.revoked_at is null and s.token_hash=${sha(token)} and s.expires_at>now()`,
     );
     if (!s) return null;
     await tx.execute(sql`select set_config('app.user_id', ${s.user_id}, true)`);
@@ -43,7 +44,14 @@ export const sessionActor = (token: string): Promise<Ctx | null> =>
       tx,
       sql`select role from memberships where id=${s.membership_id} and status='ACTIVE'`,
     );
-    return m ? { userId: s.user_id, hospitalId: s.hospital_id, role: m.role } : null;
+    return m
+      ? {
+          userId: s.user_id,
+          hospitalId: s.hospital_id,
+          role: m.role,
+          deviceId: s.device_id ?? undefined,
+        }
+      : null;
   });
 
 export async function auth(header: string | undefined, role: string): Promise<Ctx> {

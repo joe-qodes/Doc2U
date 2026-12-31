@@ -58,7 +58,7 @@ export function Portal() {
         undefined,
         {
           method: 'POST',
-          body: JSON.stringify({ email: email.trim(), password }),
+          body: JSON.stringify({ email: email.trim(), password, platform: 'ANDROID' }),
         },
       );
       setPassword('');
