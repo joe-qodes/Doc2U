@@ -1,4 +1,8 @@
 import { Module } from '@nestjs/common';
+import {
+  APPOINTMENT_PARTICIPANTS,
+  SeededAppointmentParticipants,
+} from './appointment-participants';
 import { ConsultationsController } from './consultations.controller';
 import {
   CONSULTATIONS_REPOSITORY,
@@ -13,6 +17,10 @@ import { WaitingRoomGateway } from './waiting-room.gateway';
     {
       provide: CONSULTATIONS_REPOSITORY,
       useClass: InMemoryConsultationsRepository,
+    },
+    {
+      provide: APPOINTMENT_PARTICIPANTS,
+      useClass: SeededAppointmentParticipants,
     },
     ConsultationsService,
     WaitingRoomGateway,

@@ -1,5 +1,11 @@
 import type { IncomingMessage } from 'node:http';
-import { ForbiddenException, Inject, Logger, NotFoundException } from '@nestjs/common';
+import {
+  ConflictException,
+  ForbiddenException,
+  Inject,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import {
   type OnGatewayConnection,
   type OnGatewayDisconnect,
@@ -23,6 +29,7 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
   private readonly socketActors = new WeakMap<WebSocket, AuthActor>();
   private readonly rooms = new Map<string, Set<WebSocket>>();
   private readonly readyClients = new Map<string, Set<WebSocket>>();
+  private readonly endedConsultations = new Set<string>();
 
   constructor(
     @Inject(ConsultationsService)
@@ -124,8 +131,16 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
     const event = parsed.data;
 
     // Enforce RBAC, device revocation (TM-10), and non-disclosing hospital tenancy (QA-04)
+    let consultationStatus: string;
     try {
-      await this.consultationsService.getConsultationForActor(actor, event.consultation_id);
+      const consultation = await this.consultationsService.getConsultationForActor(
+        actor,
+        event.consultation_id,
+      );
+      consultationStatus = consultation.status;
+      if (consultationStatus === 'ENDED') {
+        this.endedConsultations.add(event.consultation_id);
+      }
     } catch (err) {
       if (err instanceof ForbiddenException) {
         this.send(client, {
@@ -151,14 +166,35 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
       return;
     }
 
+    const isEnded =
+      consultationStatus === 'ENDED' || this.endedConsultations.has(event.consultation_id);
+
     switch (event.type) {
       case 'consultation.subscribe': {
         this.addToRoom(event.consultation_id, client);
-        this.broadcastState(event.consultation_id);
+        if (isEnded) {
+          this.send(client, {
+            type: 'consultation.state',
+            consultation_id: event.consultation_id,
+            status: 'ENDED',
+            ready_participant_count: 0,
+          });
+        } else {
+          this.broadcastState(event.consultation_id);
+        }
         break;
       }
       case 'consultation.ready': {
         this.addToRoom(event.consultation_id, client);
+        if (isEnded) {
+          this.send(client, {
+            type: 'consultation.state',
+            consultation_id: event.consultation_id,
+            status: 'ENDED',
+            ready_participant_count: 0,
+          });
+          return;
+        }
         const ready = this.readyClients.get(event.consultation_id) ?? new Set<WebSocket>();
         ready.add(client);
         this.readyClients.set(event.consultation_id, ready);
@@ -175,11 +211,53 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
           });
           return;
         }
-        await this.consultationsService.updateTier(actor, event.consultation_id, event.tier);
+        if (isEnded) {
+          this.send(client, {
+            type: 'error',
+            code: 'INVALID_STATE',
+            message: 'Consultation has already ended',
+          });
+          return;
+        }
+        try {
+          await this.consultationsService.updateTier(actor, event.consultation_id, event.tier);
+        } catch (err) {
+          if (err instanceof ConflictException) {
+            this.endedConsultations.add(event.consultation_id);
+            this.send(client, {
+              type: 'error',
+              code: 'INVALID_STATE',
+              message: 'Consultation has already ended',
+            });
+            return;
+          }
+          throw err;
+        }
         this.broadcast(event.consultation_id, {
           type: 'consultation.tier',
           consultation_id: event.consultation_id,
           tier: event.tier,
+        });
+        break;
+      }
+      case 'consultation.end': {
+        const subscribers = this.rooms.get(event.consultation_id);
+        if (!subscribers || !subscribers.has(client)) {
+          this.send(client, {
+            type: 'error',
+            code: 'FORBIDDEN',
+            message: 'Must subscribe to consultation before ending it',
+          });
+          return;
+        }
+        await this.consultationsService.endConsultation(actor, event.consultation_id);
+        this.endedConsultations.add(event.consultation_id);
+        this.readyClients.delete(event.consultation_id);
+        this.broadcast(event.consultation_id, {
+          type: 'consultation.state',
+          consultation_id: event.consultation_id,
+          status: 'ENDED',
+          ready_participant_count: 0,
         });
         break;
       }
@@ -215,6 +293,15 @@ export class WaitingRoomGateway implements OnGatewayConnection, OnGatewayDisconn
   }
 
   private broadcastState(consultationId: string): void {
+    if (this.endedConsultations.has(consultationId)) {
+      this.broadcast(consultationId, {
+        type: 'consultation.state',
+        consultation_id: consultationId,
+        status: 'ENDED',
+        ready_participant_count: 0,
+      });
+      return;
+    }
     const readyCount = this.countDistinctReadyUsers(consultationId);
     const status = readyCount >= 2 ? 'IN_PROGRESS' : 'WAITING';
     this.broadcast(consultationId, {
