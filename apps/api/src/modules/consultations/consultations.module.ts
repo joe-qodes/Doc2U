@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { PgAppointmentParticipants } from '../appointments/pg-appointment-participants';
 import {
   APPOINTMENT_PARTICIPANTS,
   SeededAppointmentParticipants,
@@ -20,7 +21,11 @@ import { WaitingRoomGateway } from './waiting-room.gateway';
     },
     {
       provide: APPOINTMENT_PARTICIPANTS,
-      useClass: SeededAppointmentParticipants,
+      // Without a database (unit and browser tests) only the seeded appointment exists.
+      useFactory: () =>
+        process.env.DATABASE_URL
+          ? new PgAppointmentParticipants()
+          : new SeededAppointmentParticipants(),
     },
     ConsultationsService,
     WaitingRoomGateway,

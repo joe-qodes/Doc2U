@@ -135,6 +135,9 @@ describe.skipIf(!adminUrl || !appUrl)('access and booking (PostgreSQL)', () => {
     assert.equal((await call('POST', 'consultations', 'forged', body)).status, 401);
     const made = await call('POST', 'consultations', token, body);
     assert.equal(made.status, 201);
+    // same hospital, but not on this appointment
+    const outsider = await login('other@a.test');
+    assert.equal((await call('POST', 'consultations', outsider, body)).status, 404);
 
     const url = base.replace('http', 'ws').replace('/api/v1/', '/ws');
     const firstEvent = (value: string) =>
