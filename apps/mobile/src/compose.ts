@@ -22,8 +22,10 @@ const api = new Doc2UApiClient({
   baseUrl: API_BASE_URL,
   getAuthHeaders: () => session.authHeaders(),
   fetchImpl: async (input, init) => {
-    const response = await fetch(input, init);
-    if (response.status === 401) await session.expire(init?.headers as Record<string, string>);
+    // Android keeps replies in a readable file cache otherwise, outside the encrypted database.
+    const headers = { ...(init?.headers as Record<string, string>), 'Cache-Control': 'no-store' };
+    const response = await fetch(input, { ...init, headers });
+    if (response.status === 401) await session.expire(headers);
     return response;
   },
 });

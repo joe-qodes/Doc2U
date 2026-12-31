@@ -226,6 +226,12 @@ describe('GET /sync/changes', () => {
 });
 
 describe('/notes/{id}', () => {
+  it('TM-06: tells browsers and phones not to keep a copy of the reply', async () => {
+    const res = await getNote(author, await createNote()).expect(200);
+    expect(res.headers['cache-control']).toBe('no-store');
+    expect((await readChanges(author)).headers['cache-control']).toBe('no-store');
+  });
+
   const patch = (noteId: string, ifMatch?: string) => {
     const req = http().patch(`/api/v1/notes/${noteId}`).set(author);
     if (ifMatch !== undefined) req.set('If-Match', ifMatch);
