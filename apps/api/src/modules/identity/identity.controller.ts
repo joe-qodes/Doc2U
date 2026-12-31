@@ -30,7 +30,7 @@ export class IdentityController {
       await tx.execute(
         sql`insert into sessions values (${sha(token)},${u.id},${m.id},${m.hospital_id},now()+interval '8 hours')`,
       );
-      return { access_token: token, role: m.role };
+      return { access_token: token, role: m.role, user_id: u.id };
     });
   }
 

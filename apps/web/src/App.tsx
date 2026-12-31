@@ -31,7 +31,7 @@ import {
   type RemoteTrackPublication,
 } from 'livekit-client';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { API_BASE_URL } from './dev-session';
+import { API_BASE_URL, signedIn } from './dev-session';
 import { NotesPanel } from './features/notes/NotesPanel';
 import { notesWorkspace } from './features/notes/compose';
 import { prescriptionComposer } from './features/prescriptions/compose';
@@ -60,8 +60,12 @@ async function collectRoomStatsReports(room: Room): Promise<StatsReportLike[]> {
 }
 
 export function App() {
-  const [devRole, setDevRole] = useState<Extract<Role, 'CLINICIAN' | 'PATIENT'>>('CLINICIAN');
-  const [appointmentId, setAppointmentId] = useState<string>(SEED_IDS.APPOINTMENT_A_ID);
+  const [devRole, setDevRole] = useState<Extract<Role, 'CLINICIAN' | 'PATIENT'>>(
+    signedIn?.role ?? 'CLINICIAN',
+  );
+  const [appointmentId, setAppointmentId] = useState<string>(
+    signedIn?.appointmentId ?? SEED_IDS.APPOINTMENT_A_ID,
+  );
   const [consultationId, setConsultationId] = useState('');
   const [callState, setCallState] = useState<
     'IDLE' | 'WAITING' | 'CONNECTING' | 'CONNECTED' | 'RECONNECTING' | 'ENDED'
@@ -98,17 +102,21 @@ export function App() {
   const recorderRef = useRef(new Qa06MetricsRecorder());
   const outboxRef = useRef(new InMemoryOutboxQueue());
 
-  const actorUserId = devRole === 'CLINICIAN' ? SEED_IDS.CLINICIAN_A_ID : SEED_IDS.PATIENT_A_ID;
+  const actorUserId =
+    signedIn?.userId ?? (devRole === 'CLINICIAN' ? SEED_IDS.CLINICIAN_A_ID : SEED_IDS.PATIENT_A_ID);
 
   const api = useMemo(
     () =>
       new Doc2UApiClient({
         baseUrl: API_BASE_URL,
-        getAuthHeaders: () => ({
-          'x-dev-user-id': actorUserId,
-          'x-dev-hospital-id': SEED_IDS.HOSPITAL_A_ID,
-          'x-dev-role': devRole,
-        }),
+        getAuthHeaders: (): Record<string, string> =>
+          signedIn
+            ? { authorization: `Bearer ${signedIn.token}` }
+            : {
+                'x-dev-user-id': actorUserId,
+                'x-dev-hospital-id': SEED_IDS.HOSPITAL_A_ID,
+                'x-dev-role': devRole,
+              },
       }),
     [actorUserId, devRole],
   );
@@ -238,9 +246,7 @@ export function App() {
 
             const decision = tierControllerRef.current.evaluate(snapshot);
             const previousTier = lastTierRef.current;
-            const eventNote = decision.changed
-              ? `auto:${previousTier}->${decision.tier}`
-              : '';
+            const eventNote = decision.changed ? `auto:${previousTier}->${decision.tier}` : '';
 
             recorderRef.current.record(snapshot, decision.tier, room.state, eventNote);
             setQaSummary(recorderRef.current.getSummary());
@@ -336,7 +342,9 @@ export function App() {
   function connectWaitingRoom(targetConsultationId: string) {
     clearTimeout(wsRetryRef.current);
     wsRef.current?.close();
-    const ws = new WebSocket(buildWsUrl());
+    const ws = signedIn
+      ? new WebSocket(WS_URL, ['bearer', signedIn.token])
+      : new WebSocket(buildWsUrl());
     wsRef.current = ws;
 
     ws.onopen = () => {
@@ -354,9 +362,7 @@ export function App() {
           consultation_id: targetConsultationId,
         }),
       );
-      setCallState((prev) =>
-        prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING',
-      );
+      setCallState((prev) => (prev === 'CONNECTED' || prev === 'RECONNECTING' ? prev : 'WAITING'));
     };
 
     ws.onclose = (event) => {
@@ -722,7 +728,9 @@ export function App() {
           <select
             value={devRole}
             onChange={(e) => handleRoleChange(e.target.value as 'CLINICIAN' | 'PATIENT')}
-            disabled={callState === 'CONNECTED' || callState === 'RECONNECTING'}
+            disabled={
+              signedIn !== null || callState === 'CONNECTED' || callState === 'RECONNECTING'
+            }
           >
             <option value="CLINICIAN">CLINICIAN (Tab 1)</option>
             <option value="PATIENT">PATIENT (Tab 2)</option>

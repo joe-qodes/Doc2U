@@ -7,7 +7,20 @@ export const devActor = {
   role: 'CLINICIAN',
 } as const;
 
+type SignedIn = {
+  token: string;
+  role: 'CLINICIAN' | 'PATIENT';
+  userId: string;
+  appointmentId: string;
+};
+/** Set while a signed-in user is on the call screen. Memory only. */
+export let signedIn: SignedIn | null = null;
+export function setSignedIn(next: SignedIn | null) {
+  signedIn = next;
+}
+
 export function devAuthHeaders(): Record<string, string> {
+  if (signedIn) return { authorization: `Bearer ${signedIn.token}` };
   return {
     'x-dev-user-id': devActor.userId,
     'x-dev-hospital-id': devActor.hospitalId,
