@@ -580,20 +580,29 @@ export function App() {
 
   async function handleEndForEveryone() {
     const id = activeConsultationIdRef.current;
-    if (wsRef.current?.readyState === WebSocket.OPEN && id) {
-      wsRef.current.send(
+    const socketOpen = wsRef.current?.readyState === WebSocket.OPEN && Boolean(id);
+
+    if (socketOpen) {
+      wsRef.current!.send(
         JSON.stringify({
           type: 'consultation.end',
           consultation_id: id,
         }),
       );
     }
+
     setForceLowResVideo(false);
     setJoinSession(null);
     await AudioSession.stopAudioSession();
-    setReadyCount(0);
-    setCallState('ENDED');
-    setStatusMessage('Consultation ended for everyone.');
+
+    if (socketOpen) {
+      setStatusMessage('Ending consultation for everyone…');
+    } else {
+      setCallState('ENDED');
+      setStatusMessage(
+        'Call ended on this device. Waiting room is offline — the other person was not notified.',
+      );
+    }
   }
 
   async function handleShareCsv() {

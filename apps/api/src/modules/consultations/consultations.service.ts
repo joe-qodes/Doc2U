@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -132,6 +133,12 @@ export class ConsultationsService {
 
   async mintJoinToken(actor: AuthActor, consultationId: string): Promise<JoinTokenResponse> {
     const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: 'Consultation has already ended',
+      });
+    }
     const { url, apiKey, apiSecret, ttlSeconds } = this.getLiveKitConfig();
 
     const token = new AccessToken(apiKey, apiSecret, {
@@ -175,6 +182,12 @@ export class ConsultationsService {
     tier: ConsultationTier,
   ): Promise<Consultation> {
     const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: 'Consultation has already ended',
+      });
+    }
     consultation.current_tier = tier;
     if (tier === 'TIER_3_ASYNC_MESSAGING') {
       consultation.status = 'FALLBACK_MESSAGING';
@@ -186,6 +199,9 @@ export class ConsultationsService {
 
   async endConsultation(actor: AuthActor, consultationId: string): Promise<Consultation> {
     const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      return consultation;
+    }
     consultation.status = 'ENDED';
     return this.repository.saveConsultation(consultation);
   }

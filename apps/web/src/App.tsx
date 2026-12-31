@@ -635,22 +635,31 @@ export function App() {
 
   async function handleEndCallForEveryone() {
     const targetId = consultationId.trim();
-    if (wsRef.current?.readyState === WebSocket.OPEN && targetId) {
-      wsRef.current.send(
+    const socketOpen = wsRef.current?.readyState === WebSocket.OPEN && Boolean(targetId);
+
+    if (socketOpen) {
+      wsRef.current!.send(
         JSON.stringify({
           type: 'consultation.end',
           consultation_id: targetId,
         }),
       );
     }
+
     stopStatsPolling();
     await roomRef.current?.disconnect();
     roomRef.current = null;
     setForceLowResVideo(false);
     setRemoteCount(0);
-    setReadyCount(0);
-    setCallState('ENDED');
-    setStatusLog('Consultation ended for everyone.');
+
+    if (socketOpen) {
+      setStatusLog('Ending consultation for everyone…');
+    } else {
+      setCallState('ENDED');
+      setStatusLog(
+        'Call ended on this device. Waiting room is offline — the other person was not notified.',
+      );
+    }
   }
 
   function handleResetQa06() {
