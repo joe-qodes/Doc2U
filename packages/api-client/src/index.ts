@@ -96,8 +96,7 @@ export class Doc2UApiClient {
     } catch (networkErr) {
       throw new ApiError(0, {
         code: 'INTERNAL_ERROR',
-        message:
-          networkErr instanceof Error ? networkErr.message : 'Network request failed',
+        message: networkErr instanceof Error ? networkErr.message : 'Network request failed',
         request_id: 'offline',
       });
     }
@@ -119,10 +118,15 @@ export class Doc2UApiClient {
     return options.schema.parse(json);
   }
 
-  signIn(email: string, password: string): Promise<SignInResponse> {
+  /** `platform` is what the user's device list shows. */
+  signIn(
+    email: string,
+    password: string,
+    platform: 'WEB' | 'ANDROID' = 'WEB',
+  ): Promise<SignInResponse> {
     return this.request('/auth/login', {
       method: 'POST',
-      body: { email, password },
+      body: { email, password, platform },
       schema: SignInResponseSchema,
     });
   }
@@ -227,7 +231,10 @@ export class Doc2UApiClient {
   }
 
   /** Repeating a call with the same `prescriptionId` issues it once. */
-  issuePrescription(prescriptionId: string, input: IssuePrescriptionRequest): Promise<Prescription> {
+  issuePrescription(
+    prescriptionId: string,
+    input: IssuePrescriptionRequest,
+  ): Promise<Prescription> {
     return this.request('/prescriptions', {
       method: 'POST',
       body: input,
