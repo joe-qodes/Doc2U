@@ -4,6 +4,7 @@ import {
   ErrorEnvelopeSchema,
   JoinTokenResponseSchema,
   NoteSchema,
+  PrescriptionSchema,
   SyncBatchResponseSchema,
   SyncChangesResponseSchema,
   type Consultation,
@@ -12,8 +13,10 @@ import {
   type CreateConsultationRequest,
   type CreateNoteAddendumRequest,
   type ErrorEnvelope,
+  type IssuePrescriptionRequest,
   type JoinTokenResponse,
   type Note,
+  type Prescription,
   type SyncBatchRequest,
   type SyncBatchResponse,
   type SyncChangesResponse,
@@ -189,6 +192,35 @@ export class Doc2UApiClient {
       body: input,
       idempotencyKey: addendumId,
       schema: NoteSchema,
+    });
+  }
+
+  /** Repeating a call with the same `prescriptionId` issues it once. */
+  issuePrescription(prescriptionId: string, input: IssuePrescriptionRequest): Promise<Prescription> {
+    return this.request('/prescriptions', {
+      method: 'POST',
+      body: input,
+      idempotencyKey: prescriptionId,
+      schema: PrescriptionSchema,
+    });
+  }
+
+  /** What still has to be verified or dispensed in the pharmacist's hospital, oldest first. */
+  listPendingPrescriptions(): Promise<Prescription[]> {
+    return this.request('/prescriptions', { schema: z.array(PrescriptionSchema) });
+  }
+
+  verifyPrescription(prescriptionId: string): Promise<Prescription> {
+    return this.request(`/prescriptions/${encodeURIComponent(prescriptionId)}/verify`, {
+      method: 'POST',
+      schema: PrescriptionSchema,
+    });
+  }
+
+  dispensePrescription(prescriptionId: string): Promise<Prescription> {
+    return this.request(`/prescriptions/${encodeURIComponent(prescriptionId)}/dispense`, {
+      method: 'POST',
+      schema: PrescriptionSchema,
     });
   }
 

@@ -13,7 +13,10 @@ export interface AuditEvent {
     | 'NOTE_UPDATED'
     | 'NOTE_UPDATE_CONFLICT'
     | 'NOTE_SIGNED'
-    | 'NOTE_ADDENDUM_ADDED';
+    | 'NOTE_ADDENDUM_ADDED'
+    | 'PRESCRIPTION_ISSUED'
+    | 'PRESCRIPTION_VERIFIED'
+    | 'PRESCRIPTION_DISPENSED';
   resource_id: string;
   resource_version: number;
   created_at: string;

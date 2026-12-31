@@ -12,6 +12,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { API_BASE_URL } from './dev-session';
 import { NotesPanel } from './features/notes/NotesPanel';
 import { notesWorkspace } from './features/notes/compose';
+import { prescriptionComposer } from './features/prescriptions/compose';
+import { PrescriptionForm } from './features/prescriptions/PrescriptionForm';
 
 const WS_URL = import.meta.env.VITE_WS_URL ?? 'ws://localhost:3000/ws';
 
@@ -545,7 +547,10 @@ export function App() {
       </section>
 
       {devRole === 'CLINICIAN' && (
-        <NotesPanel workspace={notesWorkspace} consultationId={consultationId} />
+        <>
+          <NotesPanel workspace={notesWorkspace} consultationId={consultationId} />
+          <PrescriptionForm composer={prescriptionComposer} consultationId={consultationId} />
+        </>
       )}
     </main>
   );
