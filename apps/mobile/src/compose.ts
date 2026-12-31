@@ -6,6 +6,8 @@ import { AppointmentCache } from './appointments/appointment-cache';
 import { AppointmentsModel } from './appointments/appointments-model';
 import { NotesModel } from './notes/notes-model';
 import { SqlNoteStore } from './notes/sql-note-store';
+import { AppLock } from './session/app-lock';
+import { askForScreenLock } from './session/screen-lock';
 import { SessionManager } from './session/session-manager';
 import { deleteLocalDatabase, getLocalDatabase } from './storage/local-database';
 import { LocalStore } from './storage/local-store';
@@ -30,6 +32,8 @@ const api = new Doc2UApiClient({
   },
 });
 
+export const appLock = new AppLock({ askForScreenLock });
+
 export const session: SessionManager = new SessionManager({
   secrets: {
     read: () => SecureStore.getItemAsync(SESSION_KEY),
@@ -39,7 +43,11 @@ export const session: SessionManager = new SessionManager({
       }),
     remove: () => SecureStore.deleteItemAsync(SESSION_KEY),
   },
-  signIn: (email, password) => api.signIn(email, password),
+  signIn: async (email, password) => {
+    const signedIn = await api.signIn(email, password, 'ANDROID');
+    appLock.open(); // The password was just checked.
+    return signedIn;
+  },
   revoke: () => api.signOut(),
   purgeLocalData: async () => {
     await store.purge();
@@ -52,6 +60,9 @@ export const createAppointmentsModel = () =>
     cache: new AppointmentCache(store),
     fetchAppointments: () => api.listAppointments(),
   });
+
+/** Also works while locked. */
+export const countUnsentNotes = () => new SqlNoteStore(store, randomUUID).countUnsent();
 
 export const createNotesModel = () =>
   new NotesModel({

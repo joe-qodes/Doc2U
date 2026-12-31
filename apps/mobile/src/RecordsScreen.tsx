@@ -1,8 +1,16 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { AppState, ScrollView, Text, View } from 'react-native';
+import { AppState, Button, Keyboard, ScrollView, Text, View } from 'react-native';
 import { AppointmentsScreen } from './appointments/AppointmentsScreen';
-import { createAppointmentsModel, createNotesModel, session } from './compose';
+import {
+  appLock,
+  countUnsentNotes,
+  createAppointmentsModel,
+  createNotesModel,
+  session,
+} from './compose';
 import { NotesScreen } from './notes/NotesScreen';
+import { LockScreen } from './session/LockScreen';
+import type { SessionState } from './session/session-manager';
 import { SignInForm } from './session/SignInForm';
 import { SignOutButton } from './session/SignOutButton';
 import { ui } from './ui/styles';
@@ -13,7 +21,11 @@ export function RecordsScreen() {
   useEffect(() => void session.start(), []);
 
   return (
-    <ScrollView contentContainerStyle={ui.screen} keyboardShouldPersistTaps="handled">
+    <ScrollView
+      contentContainerStyle={ui.screen}
+      keyboardShouldPersistTaps="handled"
+      onTouchStart={() => appLock.touch()}
+    >
       {state.phase === 'LOADING' && <Text style={ui.text}>Loading…</Text>}
       {state.phase === 'SIGNED_OUT' && (
         <>
@@ -21,8 +33,33 @@ export function RecordsScreen() {
           <SignInForm session={session} state={state} />
         </>
       )}
-      {state.phase === 'SIGNED_IN' && (
-        <>
+      {state.phase === 'SIGNED_IN' && <Records state={state} />}
+    </ScrollView>
+  );
+}
+
+function Records({ state }: { state: SessionState }) {
+  const { locked } = useSyncExternalStore(appLock.subscribe, appLock.getState);
+  const [opened, setOpened] = useState(!locked);
+  if (!locked && !opened) setOpened(true);
+  useForeground(() => appLock.checkIdle());
+  useEffect(() => {
+    if (locked) Keyboard.dismiss();
+  }, [locked]);
+
+  return (
+    <>
+      {locked && (
+        <LockScreen
+          lock={appLock}
+          session={session}
+          state={state}
+          countUnsent={state.role === 'CLINICIAN' ? countUnsentNotes : async () => 0}
+        />
+      )}
+      {/* Not read before the first unlock. Later only hidden, so text being typed is not lost. */}
+      {opened && (
+        <View style={locked ? { display: 'none' } : { gap: 12 }}>
           <Text style={ui.meta}>Signed in as {state.email}</Text>
           {state.expired && (
             <View style={ui.warning}>
@@ -41,9 +78,10 @@ export function RecordsScreen() {
               <SignOutButton countUnsent={async () => 0} onSignOut={() => session.signOut()} />
             </>
           )}
-        </>
+          <Button title="Lock" color="#475569" onPress={() => appLock.lock('Locked.')} />
+        </View>
       )}
-    </ScrollView>
+    </>
   );
 }
 
@@ -77,7 +115,7 @@ function Notes({ expired }: { expired: boolean }) {
   );
   return (
     <>
-      <NotesScreen model={model} />
+      <NotesScreen model={model} onTyping={() => appLock.touch()} />
       <SignOutButton countUnsent={() => model.countUnsent()} onSignOut={() => session.signOut()} />
     </>
   );

@@ -13,7 +13,13 @@ const STATUS: Record<NoteSyncStatus, { label: string; color: string }> = {
   REJECTED: { label: 'Not accepted by the server', color: '#b91c1c' },
 };
 
-export function NotesScreen({ model }: { model: NotesModel }) {
+interface Props {
+  model: NotesModel;
+  /** Keys on the on-screen keyboard are not touches in the app. */
+  onTyping: () => void;
+}
+
+export function NotesScreen({ model, onTyping }: Props) {
   const state = useSyncExternalStore(model.subscribe, model.getState);
   const { editor } = state;
   return (
@@ -38,6 +44,7 @@ export function NotesScreen({ model }: { model: NotesModel }) {
             editor={editor}
             summary={state.notes.find((n) => n.id === editor.noteId)}
             model={model}
+            onTyping={onTyping}
           />
         </>
       ) : (
@@ -90,8 +97,9 @@ function NoteEditor(props: {
   editor: EditorState;
   summary: NoteSummary | undefined;
   model: NotesModel;
+  onTyping: () => void;
 }) {
-  const { editor, summary, model } = props;
+  const { editor, summary, model, onTyping } = props;
   if (editor.conflict?.signedAt) {
     return <SignedConflict mine={editor.text} theirs={editor.conflict} model={model} />;
   }
@@ -103,6 +111,7 @@ function NoteEditor(props: {
         mine={editor.text}
         theirs={editor.conflict}
         model={model}
+        onTyping={onTyping}
       />
     );
   }
@@ -135,7 +144,10 @@ function NoteEditor(props: {
         value={editor.text}
         multiline
         maxLength={NOTE_BODY_MAX_LENGTH}
-        onChangeText={(text) => model.edit(text)}
+        onChangeText={(text) => {
+          onTyping();
+          model.edit(text);
+        }}
         onBlur={() => void model.flush()}
       />
       <Text accessibilityLiveRegion="polite" style={ui.meta}>
@@ -149,8 +161,13 @@ function NoteEditor(props: {
 }
 
 /** Shows both versions. Nothing is chosen for the user (ADR-002: no last-write-wins). */
-function MergeConflict(props: { mine: string; theirs: ServerCopy; model: NotesModel }) {
-  const { mine, theirs, model } = props;
+function MergeConflict(props: {
+  mine: string;
+  theirs: ServerCopy;
+  model: NotesModel;
+  onTyping: () => void;
+}) {
+  const { mine, theirs, model, onTyping } = props;
   const [merged, setMerged] = useState(mine);
   return (
     <View style={{ gap: 12 }}>
@@ -166,7 +183,10 @@ function MergeConflict(props: { mine: string; theirs: ServerCopy; model: NotesMo
         value={merged}
         multiline
         maxLength={NOTE_BODY_MAX_LENGTH}
-        onChangeText={setMerged}
+        onChangeText={(text) => {
+          onTyping();
+          setMerged(text);
+        }}
       />
       <Button title="Save merged note" onPress={() => void model.resolveConflict(merged)} />
     </View>
