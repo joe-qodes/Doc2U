@@ -22,6 +22,8 @@ export default defineConfig({
         PORT: String(API_PORT),
         ALLOW_DEV_FAKE_AUTH: 'true',
         RATE_LIMIT_PER_MINUTE: '100000',
+        // Empty means in memory, even when .env has a database.
+        DATABASE_URL: process.env.E2E_DATABASE_URL ?? '',
         CORS_ORIGIN: `http://localhost:${WEB_PORT}`,
       },
     },
