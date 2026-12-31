@@ -1,5 +1,11 @@
 import { Module } from '@nestjs/common';
 import { chooseStorage } from '../../platform/storage';
+import { PgAppointmentParticipants } from '../appointments/pg-appointment-participants';
+import {
+  APPOINTMENT_PARTICIPANTS,
+  type AppointmentParticipantsReader,
+  SeededAppointmentParticipants,
+} from './appointment-participants';
 import { ConsultationsController } from './consultations.controller';
 import {
   CONSULTATIONS_REPOSITORY,
@@ -19,6 +25,15 @@ import { WaitingRoomGateway } from './waiting-room.gateway';
         chooseStorage<ConsultationsRepository>(
           InMemoryConsultationsRepository,
           PgConsultationsRepository,
+        ),
+    },
+    {
+      provide: APPOINTMENT_PARTICIPANTS,
+      // Without a database (unit and browser tests) only the seeded appointment exists.
+      useFactory: () =>
+        chooseStorage<AppointmentParticipantsReader>(
+          SeededAppointmentParticipants,
+          PgAppointmentParticipants,
         ),
     },
     ConsultationsService,

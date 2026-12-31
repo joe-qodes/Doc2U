@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
@@ -19,6 +20,11 @@ import {
 import { AccessToken, WebhookReceiver } from 'livekit-server-sdk';
 import type { AuthActor } from '../../common/auth-context';
 import {
+  APPOINTMENT_PARTICIPANTS,
+  type AppointmentParticipantsReader,
+  SeededAppointmentParticipants,
+} from './appointment-participants';
+import {
   CONSULTATIONS_REPOSITORY,
   type ConsultationsRepository,
   InMemoryConsultationsRepository,
@@ -31,13 +37,18 @@ const MAX_TOKEN_TTL_SECONDS = 600; // Report Section 4.4: <= 10 minutes, one roo
 export class ConsultationsService {
   private readonly logger = new Logger(ConsultationsService.name);
   private readonly repository: ConsultationsRepository;
+  private readonly participants: AppointmentParticipantsReader;
 
   constructor(
     @Optional()
     @Inject(CONSULTATIONS_REPOSITORY)
     repository?: ConsultationsRepository,
+    @Optional()
+    @Inject(APPOINTMENT_PARTICIPANTS)
+    participants?: AppointmentParticipantsReader,
   ) {
     this.repository = repository ?? new InMemoryConsultationsRepository();
+    this.participants = participants ?? new SeededAppointmentParticipants();
   }
 
   private getLiveKitConfig() {
@@ -72,8 +83,21 @@ export class ConsultationsService {
     }
   }
 
+  /** TM-01: someone who is not on the appointment gets the same 404 as for a missing record. */
+  private async isOnAppointment(actor: AuthActor, appointmentId: string): Promise<boolean> {
+    const people = await this.participants.find(actor.hospitalId, appointmentId);
+    if (!people) return false;
+    return actor.userId === (actor.role === 'PATIENT' ? people.patientId : people.clinicianId);
+  }
+
   async createConsultation(actor: AuthActor, appointmentId: string): Promise<Consultation> {
     await this.assertConsultationParticipant(actor);
+    if (!(await this.isOnAppointment(actor, appointmentId))) {
+      throw new NotFoundException({
+        code: 'NOT_FOUND',
+        message: 'Appointment not found',
+      });
+    }
 
     return this.repository.findOrCreateActiveByAppointment(
       actor.hospitalId,
@@ -98,7 +122,7 @@ export class ConsultationsService {
   async getConsultationForActor(actor: AuthActor, consultationId: string): Promise<Consultation> {
     await this.assertConsultationParticipant(actor);
     const record = await this.repository.findById(actor.hospitalId, consultationId);
-    if (!record) {
+    if (!record || !(await this.isOnAppointment(actor, record.appointment_id))) {
       throw new NotFoundException({
         code: 'NOT_FOUND',
         message: 'Consultation not found',
@@ -109,6 +133,12 @@ export class ConsultationsService {
 
   async mintJoinToken(actor: AuthActor, consultationId: string): Promise<JoinTokenResponse> {
     const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: 'Consultation has already ended',
+      });
+    }
     const { url, apiKey, apiSecret, ttlSeconds } = this.getLiveKitConfig();
 
     const token = new AccessToken(apiKey, apiSecret, {
@@ -152,12 +182,27 @@ export class ConsultationsService {
     tier: ConsultationTier,
   ): Promise<Consultation> {
     const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      throw new ConflictException({
+        code: 'INVALID_STATE',
+        message: 'Consultation has already ended',
+      });
+    }
     consultation.current_tier = tier;
     if (tier === 'TIER_3_ASYNC_MESSAGING') {
       consultation.status = 'FALLBACK_MESSAGING';
     } else if (consultation.status === 'FALLBACK_MESSAGING') {
       consultation.status = 'IN_PROGRESS';
     }
+    return this.repository.saveConsultation(consultation);
+  }
+
+  async endConsultation(actor: AuthActor, consultationId: string): Promise<Consultation> {
+    const consultation = await this.getConsultationForActor(actor, consultationId);
+    if (consultation.status === 'ENDED') {
+      return consultation;
+    }
+    consultation.status = 'ENDED';
     return this.repository.saveConsultation(consultation);
   }
 
