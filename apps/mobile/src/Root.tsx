@@ -1,12 +1,13 @@
 import { useState } from 'react';
-import { Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
+import { Button, Pressable, StatusBar, StyleSheet, Text, View } from 'react-native';
 import { App as CallScreen } from './App';
+import { Portal } from './Portal';
 import { RecordsScreen } from './RecordsScreen';
 
-const TABS = { records: 'My records', call: 'Consultation call' } as const;
+const TABS = { records: 'My records', visits: 'Bookings and calls' } as const;
 type Tab = keyof typeof TABS;
 
-/** Both screens stay mounted, so opening the records does not end a call. */
+/** Both tabs stay mounted, so opening the records does not end a call. */
 export function Root() {
   const [tab, setTab] = useState<Tab>('records');
   return (
@@ -27,9 +28,23 @@ export function Root() {
       <View style={tab === 'records' ? styles.shown : styles.hidden}>
         <RecordsScreen />
       </View>
-      <View style={tab === 'call' ? styles.shown : styles.hidden}>
-        <CallScreen />
+      <View style={tab === 'visits' ? styles.shown : styles.hidden}>
+        <Visits />
       </View>
+    </View>
+  );
+}
+
+/** One at a time: the portal opens its own call screen, and two of them could join two calls. */
+function Visits() {
+  const [portal, setPortal] = useState(true);
+  return (
+    <View style={styles.shown}>
+      <Button
+        title={portal ? 'Open consultation' : 'Open bookings'}
+        onPress={() => setPortal(!portal)}
+      />
+      {portal ? <Portal /> : <CallScreen />}
     </View>
   );
 }

@@ -52,14 +52,37 @@ describe('ConsultationsService (Alfred track)', () => {
 
   it('denies cross-hospital access with non-disclosing 404 (QA-04 / TM-02)', async () => {
     const service = new ConsultationsService(new InMemoryConsultationsRepository());
-    const consultation = await service.createConsultation(
-      clinicianA,
-      '44444444-4444-4444-8444-444444444444',
-    );
+    const consultation = await service.createConsultation(clinicianA, SEED_IDS.APPOINTMENT_A_ID);
 
     await expect(service.mintJoinToken(clinicianB, consultation.id)).rejects.toBeInstanceOf(
       NotFoundException,
     );
+  });
+
+  it('hides a consultation from same-hospital users who are not on the appointment (TM-01)', async () => {
+    const service = new ConsultationsService(new InMemoryConsultationsRepository());
+    const consultation = await service.createConsultation(clinicianA, SEED_IDS.APPOINTMENT_A_ID);
+    const strangers: AuthActor[] = [
+      { ...clinicianA, userId: '99999999-9999-4999-8999-999999999999', role: 'PATIENT' },
+      { ...clinicianA, userId: '99999999-9999-4999-8999-999999999999', role: 'CLINICIAN' },
+      // Right user, wrong side of the appointment
+      { ...clinicianA, userId: SEED_IDS.PATIENT_A_ID, role: 'CLINICIAN' },
+    ];
+
+    for (const stranger of strangers) {
+      await expect(service.listMessages(stranger, consultation.id)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      await expect(service.mintJoinToken(stranger, consultation.id)).rejects.toBeInstanceOf(
+        NotFoundException,
+      );
+      await expect(
+        service.createConsultation(stranger, SEED_IDS.APPOINTMENT_A_ID),
+      ).rejects.toBeInstanceOf(NotFoundException);
+    }
+
+    const patient: AuthActor = { ...clinicianA, userId: SEED_IDS.PATIENT_A_ID, role: 'PATIENT' };
+    expect((await service.mintJoinToken(patient, consultation.id)).token).toBeTruthy();
   });
 
   it('blocks a revoked device from joining a consultation room (TM-10)', async () => {
@@ -84,10 +107,7 @@ describe('ConsultationsService (Alfred track)', () => {
 
   it('deduplicates asynchronous messages by client_message_id (TM-04)', async () => {
     const service = new ConsultationsService(new InMemoryConsultationsRepository());
-    const consultation = await service.createConsultation(
-      clinicianA,
-      '55555555-5555-4555-8555-555555555555',
-    );
+    const consultation = await service.createConsultation(clinicianA, SEED_IDS.APPOINTMENT_A_ID);
 
     const msgId = '66666666-6666-4666-8666-666666666666';
     const first = await service.createMessage(clinicianA, consultation.id, {
