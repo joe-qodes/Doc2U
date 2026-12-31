@@ -1,4 +1,3 @@
-import { Injectable } from '@nestjs/common';
 import type { Prescription } from '@doc2u/contracts';
 import type { TenantTransaction } from '../../platform/tenant-transactions';
 
@@ -7,13 +6,14 @@ export interface PrescriptionsRepository {
   findById(tx: TenantTransaction, id: string): Promise<Prescription | undefined>;
   /** Not dispensed yet, oldest first. */
   listPending(tx: TenantTransaction, limit: number): Promise<Prescription[]>;
-  save(tx: TenantTransaction, prescription: Prescription): Promise<void>;
+  /** Returns false when the id is already taken, which can also be by another hospital. */
+  insert(tx: TenantTransaction, prescription: Prescription): Promise<boolean>;
+  /** Only the status and version ever change. */
+  updateStatus(tx: TenantTransaction, prescription: Prescription): Promise<void>;
 }
 
 export const PRESCRIPTIONS_REPOSITORY = Symbol('PrescriptionsRepository');
 
-/** Temporary, like the notes: both move to PostgreSQL once consultations are stored there. */
-@Injectable()
 export class InMemoryPrescriptionsRepository implements PrescriptionsRepository {
   private readonly prescriptions = new Map<string, Prescription>();
 
@@ -29,7 +29,13 @@ export class InMemoryPrescriptionsRepository implements PrescriptionsRepository 
       .map((p) => structuredClone(p));
   }
 
-  async save(tx: TenantTransaction, prescription: Prescription): Promise<void> {
+  async insert(tx: TenantTransaction, prescription: Prescription): Promise<boolean> {
+    if (this.prescriptions.has(this.key(tx, prescription.id))) return false;
+    this.prescriptions.set(this.key(tx, prescription.id), structuredClone(prescription));
+    return true;
+  }
+
+  async updateStatus(tx: TenantTransaction, prescription: Prescription): Promise<void> {
     this.prescriptions.set(this.key(tx, prescription.id), structuredClone(prescription));
   }
 

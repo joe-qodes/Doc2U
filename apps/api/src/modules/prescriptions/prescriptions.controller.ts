@@ -41,7 +41,7 @@ export class PrescriptionsController {
   @Get()
   listPending(@Req() req: AuthenticatedRequest): Promise<Prescription[]> {
     const actor = req.actor!;
-    return this.transactions.run(actor, (tx) => this.prescriptions.listPending(tx, actor));
+    return this.transactions.read(actor, (tx) => this.prescriptions.listPending(tx, actor));
   }
 
   @Post(':id/verify')
