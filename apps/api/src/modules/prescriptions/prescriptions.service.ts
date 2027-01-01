@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   BadRequestException,
   ConflictException,
@@ -43,10 +44,7 @@ export class PrescriptionsService {
     const earlier = await this.prescriptions.findById(tx, id);
     if (earlier) {
       if (isSameRequest(earlier, actor, input)) return earlier;
-      throw new BadRequestException({
-        code: 'VALIDATION_ERROR',
-        message: 'Idempotency-Key was already used for different content',
-      });
+      throw keyAlreadyUsed();
     }
 
     const prescription: Prescription = {
@@ -59,7 +57,8 @@ export class PrescriptionsService {
       version: 1,
       issued_at: new Date().toISOString(),
     };
-    await this.store(tx, actor, 'PRESCRIPTION_ISSUED', prescription);
+    if (!(await this.prescriptions.insert(tx, prescription))) throw keyAlreadyUsed();
+    await this.record(tx, actor, 'PRESCRIPTION_ISSUED', prescription);
     return prescription;
   }
 
@@ -87,17 +86,17 @@ export class PrescriptionsService {
       });
     }
     const next: Prescription = { ...existing, status: to, version: existing.version + 1 };
-    await this.store(tx, actor, action, next);
+    await this.prescriptions.updateStatus(tx, next);
+    await this.record(tx, actor, action, next);
     return next;
   }
 
-  private async store(
+  private async record(
     tx: TenantTransaction,
     actor: AuthActor,
     action: 'PRESCRIPTION_ISSUED' | (typeof STEPS)[keyof typeof STEPS]['action'],
     prescription: Prescription,
   ): Promise<void> {
-    await this.prescriptions.save(tx, prescription);
     await this.audit.append(tx, actor, {
       action,
       resource_id: prescription.id,
@@ -114,6 +113,13 @@ function assertRole(actor: AuthActor, role: Role): void {
   });
 }
 
+function keyAlreadyUsed(): BadRequestException {
+  return new BadRequestException({
+    code: 'VALIDATION_ERROR',
+    message: 'Idempotency-Key was already used for different content',
+  });
+}
+
 function isSameRequest(
   earlier: Prescription,
   actor: AuthActor,
@@ -122,6 +128,7 @@ function isSameRequest(
   return (
     earlier.prescriber_id === actor.userId &&
     earlier.consultation_id === input.consultation_id &&
-    JSON.stringify(earlier.items) === JSON.stringify(input.items)
+    // Not JSON.stringify: jsonb does not keep the order of the keys.
+    isDeepStrictEqual(earlier.items, input.items)
   );
 }

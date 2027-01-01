@@ -48,7 +48,7 @@ export class NotesService {
   ) {}
 
   async getNote(tx: TenantTransaction, actor: AuthActor, noteId: string): Promise<Note> {
-    const note = await this.notes.findById(tx, noteId);
+    const [note] = await this.notes.findByIds(tx, [noteId]);
     if (!note || !this.canRead(actor, note)) throw noteNotFound();
     return note;
   }
@@ -59,8 +59,8 @@ export class NotesService {
     actor: AuthActor,
     noteIds: readonly string[],
   ): Promise<Note[]> {
-    const found = await Promise.all(noteIds.map((id) => this.notes.findById(tx, id)));
-    return found.filter((note): note is Note => note !== undefined && this.canRead(actor, note));
+    const found = await this.notes.findByIds(tx, noteIds);
+    return found.filter((note) => this.canRead(actor, note));
   }
 
   async saveDraft(
@@ -70,7 +70,7 @@ export class NotesService {
   ): Promise<SaveDraftResult> {
     assertClinician(actor);
 
-    const existing = await this.notes.findById(tx, command.noteId);
+    const [existing] = await this.notes.findByIds(tx, [command.noteId]);
     if (!existing) return this.createDraft(tx, actor, command);
     if (!this.canRead(actor, existing)) throw noteNotFound();
 
@@ -214,7 +214,7 @@ export class NotesService {
       signed_at: null,
       addenda: [],
     };
-    await this.notes.insert(tx, note);
+    if (!(await this.notes.insert(tx, note))) throw noteNotFound();
     await this.recordChange(tx, actor, 'NOTE_CREATED', note);
     return { outcome: 'SAVED', note };
   }

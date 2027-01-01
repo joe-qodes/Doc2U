@@ -1,5 +1,6 @@
 import { sql } from 'drizzle-orm';
-import { rows, withTenant } from '../../platform/database';
+import { rows } from '../../platform/database';
+import { inTenant } from '../../platform/pg-tenant-transactions';
 import type {
   AppointmentParticipants,
   AppointmentParticipantsReader,
@@ -8,7 +9,7 @@ import type {
 /** The patient and clinician on a booked appointment. Cancelled appointments have nobody on them. */
 export class PgAppointmentParticipants implements AppointmentParticipantsReader {
   async find(hospitalId: string, appointmentId: string): Promise<AppointmentParticipants | null> {
-    const [found] = await withTenant(hospitalId, (tx) =>
+    const [found] = await inTenant(hospitalId, (tx) =>
       rows(
         tx,
         sql`select p.user_id as patient, s.clinician_id as clinician from appointments a

@@ -1,4 +1,3 @@
-import { Injectable } from '@nestjs/common';
 import type { AuthActor } from '../common/auth-context';
 
 /** Proof that code runs inside a tenant transaction. Repositories require one. */
@@ -6,16 +5,20 @@ export interface TenantTransaction {
   readonly hospitalId: string;
 }
 
-/**
- * Every write runs through here (Build Plan p. 8).
- *
- * Temporary in-memory version until Godfred's PostgreSQL tenant helper is merged. Transactions
- * of one hospital run one at a time, like the per-hospital advisory lock the plan asks for, so
- * change-log numbers become visible in order. It cannot roll back: callers must finish every
- * check before their first write.
- */
-@Injectable()
-export class TenantTransactions {
+/** Every use of hospital data runs through here (Build Plan p. 8). */
+export abstract class TenantTransactions {
+  /**
+   * For writes. Transactions of one hospital run one at a time, so change-log numbers become
+   * visible in order and a check still holds when the write that depends on it runs.
+   */
+  abstract run<T>(actor: AuthActor, work: (tx: TenantTransaction) => Promise<T>): Promise<T>;
+
+  /** For reads only. Does not wait for the hospital's writes. */
+  abstract read<T>(actor: AuthActor, work: (tx: TenantTransaction) => Promise<T>): Promise<T>;
+}
+
+/** It cannot roll back: callers must finish every check before their first write. */
+export class InMemoryTenantTransactions extends TenantTransactions {
   private readonly tails = new Map<string, Promise<unknown>>();
 
   run<T>(actor: AuthActor, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
@@ -27,5 +30,9 @@ export class TenantTransactions {
       result.catch(() => undefined),
     );
     return result;
+  }
+
+  read<T>(actor: AuthActor, work: (tx: TenantTransaction) => Promise<T>): Promise<T> {
+    return this.run(actor, work);
   }
 }

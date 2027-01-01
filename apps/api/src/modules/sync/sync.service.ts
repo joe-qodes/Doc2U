@@ -39,7 +39,7 @@ export class SyncService {
   }
 
   readChanges(actor: AuthActor, cursor: string | undefined): Promise<SyncChangesResponse> {
-    return this.transactions.run(actor, async (tx) => {
+    return this.transactions.read(actor, async (tx) => {
       const page = await this.changeLog.readAfter(tx, cursor);
       // A note edited five times is sent once, in its latest state.
       const noteIds = [...new Set(page.entries.map((e) => e.resource_id))];
@@ -80,7 +80,8 @@ export class SyncService {
     const { operation_id } = operation;
     const fingerprint = fingerprintOf(operation);
 
-    const earlier = await this.appliedOperations.find(tx, actor.userId, operation_id);
+    const key = { userId: actor.userId, operationId: operation_id };
+    const earlier = await this.appliedOperations.find(tx, key);
     if (earlier) {
       if (earlier.fingerprint === fingerprint) {
         return { outcome: 'APPLIED', operation_id, version: earlier.version };
@@ -106,7 +107,9 @@ export class SyncService {
 
     const result = await handler.apply(tx, actor, operation);
     if (result.outcome === 'APPLIED') {
-      await this.appliedOperations.record(tx, actor.userId, operation_id, {
+      await this.appliedOperations.record(tx, key, {
+        resourceType: operation.resource_type,
+        resourceId: operation.resource_id,
         fingerprint,
         version: result.version,
       });
