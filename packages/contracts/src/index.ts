@@ -9,6 +9,7 @@ export type Role = z.infer<typeof RoleSchema>;
 
 export const ErrorCodeSchema = z.enum([
   'UNAUTHORIZED',
+  'MFA_REQUIRED',
   'FORBIDDEN',
   'NOT_FOUND',
   'VALIDATION_ERROR',

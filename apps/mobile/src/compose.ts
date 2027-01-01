@@ -43,8 +43,8 @@ export const session: SessionManager = new SessionManager({
       }),
     remove: () => SecureStore.deleteItemAsync(SESSION_KEY),
   },
-  signIn: async (email, password) => {
-    const signedIn = await api.signIn(email, password, 'ANDROID');
+  signIn: async (email, password, code) => {
+    const signedIn = await api.signIn(email, password, 'ANDROID', code);
     appLock.open(); // The password was just checked.
     return signedIn;
   },
