@@ -1,12 +1,16 @@
 import {
+  AppointmentSchema,
   ConsultationMessageSchema,
   ConsultationSchema,
   ErrorEnvelopeSchema,
   JoinTokenResponseSchema,
   NoteSchema,
   PrescriptionSchema,
+  QueueEntrySchema,
+  SignInResponseSchema,
   SyncBatchResponseSchema,
   SyncChangesResponseSchema,
+  type Appointment,
   type Consultation,
   type ConsultationMessage,
   type CreateConsultationMessageRequest,
@@ -17,6 +21,8 @@ import {
   type JoinTokenResponse,
   type Note,
   type Prescription,
+  type QueueEntry,
+  type SignInResponse,
   type SyncBatchRequest,
   type SyncBatchResponse,
   type SyncChangesResponse,
@@ -90,8 +96,7 @@ export class Doc2UApiClient {
     } catch (networkErr) {
       throw new ApiError(0, {
         code: 'INTERNAL_ERROR',
-        message:
-          networkErr instanceof Error ? networkErr.message : 'Network request failed',
+        message: networkErr instanceof Error ? networkErr.message : 'Network request failed',
         request_id: 'offline',
       });
     }
@@ -111,6 +116,36 @@ export class Doc2UApiClient {
     }
 
     return options.schema.parse(json);
+  }
+
+  /** `platform` is what the user's device list shows. */
+  signIn(
+    email: string,
+    password: string,
+    platform: 'WEB' | 'ANDROID' = 'WEB',
+  ): Promise<SignInResponse> {
+    return this.request('/auth/login', {
+      method: 'POST',
+      body: { email, password, platform },
+      schema: SignInResponseSchema,
+    });
+  }
+
+  /** Ends the session whose token `getAuthHeaders` sends. */
+  signOut(): Promise<void> {
+    return this.request('/auth/logout', { method: 'POST', schema: z.void() });
+  }
+
+  /** The signed-in patient's own appointments. */
+  listAppointments(): Promise<Appointment[]> {
+    return this.request('/appointments', { schema: z.array(AppointmentSchema) });
+  }
+
+  /** The signed-in clinician's patients on one day, given as YYYY-MM-DD. */
+  listQueue(date: string): Promise<QueueEntry[]> {
+    return this.request(`/queue?date=${encodeURIComponent(date)}`, {
+      schema: z.array(QueueEntrySchema),
+    });
   }
 
   createConsultation(
@@ -196,7 +231,10 @@ export class Doc2UApiClient {
   }
 
   /** Repeating a call with the same `prescriptionId` issues it once. */
-  issuePrescription(prescriptionId: string, input: IssuePrescriptionRequest): Promise<Prescription> {
+  issuePrescription(
+    prescriptionId: string,
+    input: IssuePrescriptionRequest,
+  ): Promise<Prescription> {
     return this.request('/prescriptions', {
       method: 'POST',
       body: input,

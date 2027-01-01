@@ -304,6 +304,39 @@ export const IssuePrescriptionRequestSchema = z.object({
 export type IssuePrescriptionRequest = z.infer<typeof IssuePrescriptionRequestSchema>;
 
 // ============================================================================
+// Sign-in, Appointments & Queue as the clients read them
+// ============================================================================
+
+export const SignInResponseSchema = z.object({
+  access_token: z.string().min(1),
+  role: RoleSchema,
+});
+export type SignInResponse = z.infer<typeof SignInResponseSchema>;
+
+/** The API sends PostgreSQL's own format, "2026-12-31 08:00:00+00", which not every phone reads. */
+const DatabaseTimeSchema = z
+  .string()
+  .transform((value) => value.replace(' ', 'T').replace(/([+-]\d{2})$/, '$1:00'))
+  .pipe(z.string().datetime({ offset: true }))
+  .transform((value) => new Date(value).toISOString());
+
+export const AppointmentSchema = z.object({
+  id: z.string().uuid(),
+  status: z.string(),
+  version: z.number().int().positive(),
+  start_at: DatabaseTimeSchema,
+});
+export type Appointment = z.infer<typeof AppointmentSchema>;
+
+export const QueueEntrySchema = z.object({
+  /** The appointment's id. */
+  id: z.string().uuid(),
+  start_at: DatabaseTimeSchema,
+  patient_number: z.string(),
+});
+export type QueueEntry = z.infer<typeof QueueEntrySchema>;
+
+// ============================================================================
 // Adaptive Tier Thresholds (Build Plan Page 12 — starting values for QA-06)
 // ============================================================================
 

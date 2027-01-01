@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AppointmentSchema,
   ClientWsEventSchema,
   CreateConsultationMessageRequestSchema,
   CreateConsultationRequestSchema,
@@ -93,4 +94,19 @@ describe('@doc2u/contracts', () => {
     expect(DEFAULT_TIER_POLICY.sampleIntervalMs).toBe(2000);
     expect(DEFAULT_TIER_POLICY.degradeConsecutiveBadSamples).toBe(3);
   });
+});
+
+describe('AppointmentSchema', () => {
+  it.each(['2027-01-04 09:00:00+00', '2027-01-04T09:00:00.000Z', '2027-01-04 10:00:00.5+01'])(
+    'reads the time %s from the database as UTC',
+    (start_at) => {
+      const parsed = AppointmentSchema.parse({
+        id: SEED_IDS.APPOINTMENT_A_ID,
+        status: 'BOOKED',
+        version: 1,
+        start_at,
+      });
+      expect(parsed.start_at).toMatch(/^2027-01-04T09:00:00\.\d00Z$/);
+    },
+  );
 });
