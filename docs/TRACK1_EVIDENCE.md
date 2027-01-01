@@ -1,6 +1,6 @@
 # Track 1 evidence: access, hospital isolation, booking and operations
 
-Commit tested: 2bf1519 on `main`. Run on PostgreSQL with synthetic data: **56 API tests passed, 0 failed**.
+Commit tested: 4c1bfcb on `main`. Run on PostgreSQL with synthetic data: **64 API tests passed, 0 failed**.
 CI does not set `TEST_DATABASE_URL`, so the PostgreSQL tests are skipped there; this result comes from a local run.
 
 ## What was shown
@@ -29,3 +29,6 @@ Row-level security is enabled and forced on hospital-owned tables, and the API s
 - The rate limit is per API instance.
 - TM-08 oversized sync batches are not covered by these Track 1 tests.
 - Android screens were type-checked and bundled; record device testing here if done.
+- QA-02 (queue under 5 s and 100 KB on 3G) has not been measured.
+- TM-09 (no clinical data in logs or notifications) has no Track 1 check.
+- Staging is configured in `render.yaml` but is not recorded here as deployed or tested.
