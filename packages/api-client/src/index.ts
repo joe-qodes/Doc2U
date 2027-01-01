@@ -123,10 +123,11 @@ export class Doc2UApiClient {
     email: string,
     password: string,
     platform: 'WEB' | 'ANDROID' = 'WEB',
+    code?: string,
   ): Promise<SignInResponse> {
     return this.request('/auth/login', {
       method: 'POST',
-      body: { email, password, platform },
+      body: { email, password, platform, code },
       schema: SignInResponseSchema,
     });
   }

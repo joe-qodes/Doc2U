@@ -49,9 +49,22 @@ describe('SessionManager', () => {
     expect(session.authHeaders()).toEqual({});
 
     await session.signIn('someone-else@a.test', 'pw');
-    expect(deps.signIn).toHaveBeenLastCalledWith('doctor@a.test', 'pw');
+    expect(deps.signIn).toHaveBeenLastCalledWith('doctor@a.test', 'pw', undefined);
     expect(session.getState().expired).toBe(false);
     expect(deps.purgeLocalData).not.toHaveBeenCalled();
+  });
+
+  it('asks for the authenticator code and sends it on the next try', async () => {
+    const { deps, session } = setup();
+    await session.start();
+    deps.signIn.mockRejectedValueOnce(
+      new ApiError(401, { code: 'MFA_REQUIRED', message: 'x', request_id: 'x' }),
+    );
+    await session.signIn('doctor@a.test', 'pw');
+    expect(session.getState().message).toContain('authenticator');
+    await session.signIn('doctor@a.test', 'pw', '123456');
+    expect(deps.signIn).toHaveBeenLastCalledWith('doctor@a.test', 'pw', '123456');
+    expect(session.getState().phase).toBe('SIGNED_IN');
   });
 
   it('ignores a late 401 for a token that was already replaced', async () => {

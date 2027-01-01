@@ -24,7 +24,7 @@ export interface SessionDependencies {
     save(value: string): Promise<void>;
     remove(): Promise<void>;
   };
-  signIn(email: string, password: string): Promise<SignInResponse>;
+  signIn(email: string, password: string, code?: string): Promise<SignInResponse>;
   /** Tells the server. Allowed to fail, because signing out must also work offline. */
   revoke(): Promise<void>;
   purgeLocalData(): Promise<void>;
@@ -71,12 +71,12 @@ export class SessionManager extends StateHolder<SessionState> {
   }
 
   /** Also renews an expired session, which keeps the data on the phone. */
-  async signIn(email: string, password: string): Promise<void> {
+  async signIn(email: string, password: string, code?: string): Promise<void> {
     const previous = this.account;
     const name = previous?.email ?? email.trim().toLowerCase();
     this.update({ message: null });
     try {
-      const { access_token, role } = await this.deps.signIn(name, password);
+      const { access_token, role } = await this.deps.signIn(name, password, code);
       // Left over only if an earlier sign out was interrupted.
       if (!previous) await this.deps.purgeLocalData();
       const account = { email: name, role, token: access_token };
@@ -129,6 +129,8 @@ export class SessionManager extends StateHolder<SessionState> {
 function explain(error: unknown): string {
   if (error instanceof ApiError) {
     if (error.status === 0) return 'Signing in needs a connection.';
+    if (error.envelope.code === 'MFA_REQUIRED')
+      return 'Enter the code from your authenticator app.';
     if (error.status === 401) return 'The email or password is not correct.';
     if (error.status === 429) return 'Too many attempts. Try again in a minute.';
   }
