@@ -1,6 +1,6 @@
 # Track 1 evidence: access, hospital isolation, booking and operations
 
-Commit tested: 2bf1519 on `main`. Run on PostgreSQL with synthetic data: **56 API tests passed, 0 failed**.
+Commit tested: 4c1bfcb on `main`. Run on PostgreSQL with synthetic data: **65 API tests passed, 0 failed**.
 CI does not set `TEST_DATABASE_URL`, so the PostgreSQL tests are skipped there; this result comes from a local run.
 
 ## What was shown
@@ -19,6 +19,17 @@ CI does not set `TEST_DATABASE_URL`, so the PostgreSQL tests are skipped there; 
 
 Row-level security is enabled and forced on hospital-owned tables, and the API signs in as `doc2u_app`, which cannot bypass it.
 
+## QA-02: measured locally (Chromium, 150 ms latency, 750 kbps, gzip, 49 patients)
+| Step | Time | Transferred |
+|---|---|---|
+| First load of the web app (empty cache) | 3.7 s | 297 KB |
+| Sign-in to clinician queue | 0.6 s | 6.2 KB |
+
+The queue data is within 100 KB and 5 s. **The first load of the app is not within 100 KB**, because it downloads the whole web bundle.
+
+## TM-09
+`logs.db.spec.ts` checks that a password, session token, note text and message text do not appear in API log output or audit rows. It does not cover web or Android logs, and there are no push notifications.
+
 ## Not built or not proven
 - No JWT or refresh-token rotation: an opaque 8-hour session token is used.
 - No cookie and CSRF sign-in for web.
@@ -29,3 +40,4 @@ Row-level security is enabled and forced on hospital-owned tables, and the API s
 - The rate limit is per API instance.
 - TM-08 oversized sync batches are not covered by these Track 1 tests.
 - Android screens were type-checked and bundled; record device testing here if done.
+- Staging is configured in `render.yaml` but is not recorded here as deployed or tested.
